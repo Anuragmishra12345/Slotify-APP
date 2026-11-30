@@ -1,0 +1,48 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webflux:
+          globalcors:
+            cors-configurations:
+              '[/**]':
+                allowedOrigins:
+                  - "http://localhost:5173"
+                allowedMethods:
+                  - GET
+                  - POST
+                  - PUT
+                  - PATCH
+                  - DELETE
+                  - OPTIONS
+                allowedHeaders: "*"
+                allowCredentials: true
+          routes:
+            # 1. Auth & User Service (8081)
+            - id: auth-service-route
+              uri: http://localhost:8081
+              predicates:
+                - Path=/api/auth/**,/api/users/**,/api/admin/users/**
+
+            # 2. Booking Service Specific Sub-Paths (8083) - MUST precede /api/manager/** wildcards
+            - id: booking-service-specific-route
+              uri: http://localhost:8083
+              predicates:
+                - Path=/api/resources/*/availability,/api/manager/resources/*/blocked-periods,/api/manager/venues/*/blocked-periods,/api/manager/blocked-periods/**
+
+            # 3. Booking Service Primary Paths (8083)
+            - id: booking-service-main-route
+              uri: http://localhost:8083
+              predicates:
+                - Path=/api/bookings/**,/api/manager/bookings/**,/api/admin/dashboard
+
+            # 4. Venue & Resource Service (8082)
+            - id: venue-service-route
+              uri: http://localhost:8082
+              predicates:
+                - Path=/api/sports/**,/api/venues/**,/api/manager/venues/**,/api/manager/resources/**,/api/admin/venues/**
