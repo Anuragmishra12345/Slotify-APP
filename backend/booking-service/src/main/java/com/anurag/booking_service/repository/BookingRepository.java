@@ -5,12 +5,24 @@ import com.anurag.booking_service.entity.BookingStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
+import java.util.Optional;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 
 public interface BookingRepository extends JpaRepository<Booking, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT b FROM Booking b
+        WHERE b.id = :bookingId
+        """)
+    Optional<Booking> findByIdForUpdate(
+            @Param("bookingId") Long bookingId
+    );
 
     @Query("""
             SELECT COUNT(b) > 0 FROM Booking b
@@ -55,4 +67,16 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     long countByStatus(BookingStatus status);
 
     List<Booking> findTop10ByOrderByCreatedAtDesc();
+
+    boolean existsByVenueIdAndStatusAndEndAtAfter(
+            Long venueId,
+            BookingStatus status,
+            LocalDateTime endAt
+    );
+
+    boolean existsByResourceIdAndStatusAndEndAtAfter(
+            Long resourceId,
+            BookingStatus status,
+            LocalDateTime endAt
+    );
 }

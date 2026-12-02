@@ -9,13 +9,7 @@ import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 import StatusBadge from '../../components/common/StatusBadge';
 
-function formatDateTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminDashboardPage() {
   const [dashboard, setDashboard] = useState(null);
@@ -26,10 +20,11 @@ export default function AdminDashboardPage() {
   // B11 & V13
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
 
-    Promise.all([adminApi.getDashboard(), adminApi.getVenues('PENDING')])
+    Promise.all([adminApi.getDashboard({ signal: controller.signal }), adminApi.getVenues('PENDING', { signal: controller.signal })])
       .then(([dashRes, pendingRes]) => {
         if (!active) return;
         setDashboard(dashRes.data);
@@ -44,6 +39,7 @@ export default function AdminDashboardPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
 
@@ -61,6 +57,8 @@ export default function AdminDashboardPage() {
 
       {loading ? (
         <LoadingSpinner message="Aggregating cross-service metrics..." />
+      ) : !dashboard ? (
+        <EmptyState title="Dashboard unavailable" description="Refresh the page to retry loading metrics." />
       ) : (
         <>
           <div className="grid grid-4" style={{ marginBottom: 24 }}>

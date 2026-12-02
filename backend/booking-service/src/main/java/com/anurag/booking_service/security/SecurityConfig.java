@@ -12,6 +12,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.beans.factory.annotation.Value;
 
 @Configuration
 @EnableWebSecurity
@@ -20,6 +21,10 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+
+
+    @Value("${app.internal.api-key}")
+    private String internalApiKey;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -40,12 +45,36 @@ public class SecurityConfig {
                         })
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.GET, "/api/resources/*/availability").permitAll()
-                        .requestMatchers("/api/manager/**").hasRole("MANAGER")
-                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+
+                        // Existing public availability API
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/resources/*/availability"
+                        ).permitAll()
+
+                        // NEW: Protected internal booking APIs
+                        .requestMatchers(
+                                "/api/internal",
+                                "/api/internal/**"
+                        ).hasRole("INTERNAL_SERVICE")
+
+                        // Existing authorization rules
+                        .requestMatchers("/api/manager/**")
+                        .hasRole("MANAGER")
+
+                        .requestMatchers("/api/admin/**")
+                        .hasRole("ADMIN")
+
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(
+                        jwtAuthenticationFilter,
+                        UsernamePasswordAuthenticationFilter.class
+                )
+                .addFilterAfter(
+                        new InternalServiceAuthFilter(internalApiKey),
+                        JwtAuthenticationFilter.class
+                );
 
         return http.build();
     }

@@ -4,11 +4,13 @@ server:
 spring:
   application:
     name: auth-service
+
   datasource:
-    url: jdbc:mysql://localhost:3306/slotify_auth_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:MySql@123}
+    url: ${AUTH_DB_URL:jdbc:mysql://localhost:3306/slotify_auth_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
+
   jpa:
     hibernate:
       ddl-auto: update
@@ -19,9 +21,13 @@ spring:
 
 app:
   jwt:
-    secret: "U3BvcnRzU2xvdGlmeVN1cGVyU2VjcmV0SldUS2V5MjAyNkZvcldpcm9DYXBzdG9uZSEh"
+    secret: ${JWT_SECRET}
     expiration-ms: 86400000
+
   admin:
-    name: "Platform Admin"
-    email: "admin@slotify.com"
-    password: "Admin@123"
+    name: ${ADMIN_NAME:Platform Admin}
+    email: ${ADMIN_EMAIL}
+    password: ${ADMIN_PASSWORD}
+
+  internal:
+    api-key: ${INTERNAL_API_KEY}

@@ -16,6 +16,8 @@ export default function EmptyState({
         flexDirection: 'column',
         alignItems: 'center',
         gap: '10px',
+        minWidth: 0,
+        overflowWrap: 'anywhere',
       }}
     >
       <div
@@ -30,7 +32,7 @@ export default function EmptyState({
           justifyContent: 'center',
         }}
       >
-        <Icon size={22} />
+        <Icon size={22} aria-hidden="true" />
       </div>
       <h3 style={{ fontSize: '1.05rem', margin: '4px 0 0' }}>{title}</h3>
       <p style={{ maxWidth: 420, margin: 0, fontSize: '0.9rem' }}>{description}</p>

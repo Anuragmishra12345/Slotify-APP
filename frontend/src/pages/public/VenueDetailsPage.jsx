@@ -5,7 +5,6 @@ import {
   Calendar,
   Clock,
   ExternalLink,
-  ImageOff,
   MapPin,
   ShieldAlert,
   Users,
@@ -15,6 +14,7 @@ import { getApiErrorMessage } from '../../api/axiosClient';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
+import VenueImage from '../../components/common/VenueImage';
 import StatusBadge from '../../components/common/StatusBadge';
 
 const DAY_ORDER = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
@@ -28,12 +28,13 @@ export default function VenueDetailsPage() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
 
     Promise.all([
-      venueApi.getPublicVenueById(venueId),
-      venueApi.getPublicVenueResources(venueId),
+      venueApi.getPublicVenueById(venueId, { signal: controller.signal }),
+      venueApi.getPublicVenueResources(venueId, { signal: controller.signal }),
     ])
       .then(([venueRes, resList]) => {
         if (!active) return;
@@ -50,6 +51,7 @@ export default function VenueDetailsPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, [venueId]);
 
@@ -87,18 +89,7 @@ export default function VenueDetailsPage() {
         <div className="card" style={{ overflow: 'hidden', marginBottom: 24 }}>
           <div className="grid grid-2" style={{ gap: 0 }}>
             <div style={{ minHeight: 260, background: 'var(--bg-subtle)' }}>
-              {venue.imageUrl ? (
-                <img
-                  src={venue.imageUrl}
-                  alt={venue.name}
-                  style={{ width: '100%', height: '100%', maxHeight: 340, objectFit: 'cover' }}
-                />
-              ) : (
-                <div className="venue-card-img-placeholder" style={{ minHeight: 280 }}>
-                  <ImageOff size={32} />
-                  <span>No venue photo uploaded</span>
-                </div>
-              )}
+              <VenueImage venueId={venue.id} imageUrl={venue.imageUrl} alt={venue.name} style={{ height: 280, width: '100%' }} />
             </div>
 
             <div className="card-body" style={{ padding: 28, display: 'flex', flexDirection: 'column' }}>

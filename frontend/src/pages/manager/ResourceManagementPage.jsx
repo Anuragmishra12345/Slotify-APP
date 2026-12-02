@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Edit3, Layers, Plus, Power, Save, X } from 'lucide-react';
 import venueApi from '../../api/venueApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
@@ -34,12 +34,15 @@ export default function ResourceManagementPage() {
   const [editingResourceId, setEditingResourceId] = useState(null);
   const [form, setForm] = useState(INITIAL_RESOURCE);
   const [submitting, setSubmitting] = useState(false);
+  const [toggling, setToggling] = useState(false);
 
   // V6 & V1
   useEffect(() => {
+    const controller = new AbortController();
     setLoadingInit(true);
-    Promise.all([venueApi.getManagerVenues(), venueApi.getSports()])
+    Promise.all([venueApi.getManagerVenues({ signal: controller.signal }), venueApi.getSports({ signal: controller.signal })])
       .then(([venuesRes, sportsRes]) => {
+        if (controller.signal.aborted) return;
         const vList = Array.isArray(venuesRes.data) ? venuesRes.data : [];
         const sList = Array.isArray(sportsRes.data) ? sportsRes.data : [];
         setVenues(vList);
@@ -51,20 +54,29 @@ export default function ResourceManagementPage() {
           setForm((prev) => ({ ...prev, sportId: String(sList[0].id) }));
         }
       })
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load venues or sports.')))
-      .finally(() => setLoadingInit(false));
+      .catch((err) => !controller.signal.aborted && !isRequestCancelled(err) && setError(getApiErrorMessage(err, 'Failed to load venues or sports.')))
+      .finally(() => { if (!controller.signal.aborted) setLoadingInit(false); });
+    return () => controller.abort();
   }, []);
+
+  const listController = useRef(null);
+  const mutationLock = useRef(false);
+  useEffect(() => () => listController.current?.abort(), []);
 
   // V9: Fetch resources for selected venue
   const fetchResources = useCallback((venueId) => {
     if (!venueId) return;
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
+    setResources([]);
     setLoadingResources(true);
     setError('');
     venueApi
-      .getManagerVenueResources(venueId)
-      .then((res) => setResources(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load courts/resources.')))
-      .finally(() => setLoadingResources(false));
+      .getManagerVenueResources(venueId, { signal: controller.signal })
+      .then((res) => !controller.signal.aborted && setResources(Array.isArray(res.data) ? res.data : []))
+      .catch((err) => !controller.signal.aborted && !isRequestCancelled(err) && setError(getApiErrorMessage(err, 'Failed to load courts/resources.')))
+      .finally(() => { if (!controller.signal.aborted) setLoadingResources(false); });
   }, []);
 
   useEffect(() => {
@@ -100,6 +112,7 @@ export default function ResourceManagementPage() {
   // V10 & V11
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (mutationLock.current || loadingResources || !selectedVenueId) return;
     setError('');
     setSuccess('');
 
@@ -108,6 +121,13 @@ export default function ResourceManagementPage() {
       return;
     }
 
+    if (!Number.isInteger(Number(form.capacity)) || Number(form.capacity) < 1 ||
+        !Number.isFinite(Number(form.hourlyPrice)) || Number(form.hourlyPrice) < 1 ||
+        ![30, 60, 90, 120].includes(Number(form.slotDurationMinutes))) {
+      setError('Enter valid capacity, hourly price and slot duration.');
+      return;
+    }
+    mutationLock.current = true;
     setSubmitting(true);
     const payload = {
       sportId: Number(form.sportId),
@@ -132,12 +152,16 @@ export default function ResourceManagementPage() {
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to save resource.'));
     } finally {
+      mutationLock.current = false;
       setSubmitting(false);
     }
   };
 
   // V12: Toggle active
   const handleToggleActive = async (resourceId) => {
+    if (mutationLock.current || loadingResources || showForm) return;
+    mutationLock.current = true;
+    setToggling(true);
     setError('');
     setSuccess('');
     try {
@@ -146,6 +170,10 @@ export default function ResourceManagementPage() {
       fetchResources(selectedVenueId);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to toggle resource status.'));
+      fetchResources(selectedVenueId);
+    } finally {
+      mutationLock.current = false;
+      setToggling(false);
     }
   };
 
@@ -156,7 +184,8 @@ export default function ResourceManagementPage() {
       actions={
         venues.length > 0 &&
         !showForm && (
-          <button type="button" className="btn btn-primary" onClick={openCreateForm}>
+          <button type="button" className="btn btn-primary" disabled={loadingResources || submitting || toggling || showForm}
+                  onClick={openCreateForm}>
             <Plus size={16} /> Add Court / Resource
           </button>
         )
@@ -184,6 +213,7 @@ export default function ResourceManagementPage() {
                 id="res-venue-select"
                 className="form-control"
                 style={{ maxWidth: 340 }}
+                disabled={showForm || submitting || toggling}
                 value={selectedVenueId}
                 onChange={(e) => setSelectedVenueId(e.target.value)}
               >
@@ -205,6 +235,7 @@ export default function ResourceManagementPage() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
+                  disabled={submitting}
                   onClick={() => setShowForm(false)}
                 >
                   <X size={16} /> Cancel
@@ -218,6 +249,7 @@ export default function ResourceManagementPage() {
                       type="text"
                       className="form-control"
                       placeholder="e.g. Badminton Court 1"
+                      disabled={submitting}
                       value={form.name}
                       onChange={(e) => setForm({ ...form, name: e.target.value })}
                       required
@@ -228,6 +260,7 @@ export default function ResourceManagementPage() {
                     <label className="form-label">Sport *</label>
                     <select
                       className="form-control"
+                      disabled={submitting}
                       value={form.sportId}
                       onChange={(e) => setForm({ ...form, sportId: e.target.value })}
                       required
@@ -244,6 +277,7 @@ export default function ResourceManagementPage() {
                     <label className="form-label">Resource Type *</label>
                     <select
                       className="form-control"
+                      disabled={submitting}
                       value={form.resourceType}
                       onChange={(e) => setForm({ ...form, resourceType: e.target.value })}
                     >
@@ -261,6 +295,7 @@ export default function ResourceManagementPage() {
                       type="number"
                       min="1"
                       className="form-control"
+                      disabled={submitting}
                       value={form.capacity}
                       onChange={(e) => setForm({ ...form, capacity: e.target.value })}
                       required
@@ -273,6 +308,7 @@ export default function ResourceManagementPage() {
                       type="number"
                       min="1"
                       className="form-control"
+                      disabled={submitting}
                       value={form.hourlyPrice}
                       onChange={(e) => setForm({ ...form, hourlyPrice: e.target.value })}
                       required
@@ -283,6 +319,7 @@ export default function ResourceManagementPage() {
                     <label className="form-label">Slot Duration (Minutes) *</label>
                     <select
                       className="form-control"
+                      disabled={submitting}
                       value={form.slotDurationMinutes}
                       onChange={(e) => setForm({ ...form, slotDurationMinutes: e.target.value })}
                     >
@@ -298,7 +335,8 @@ export default function ResourceManagementPage() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setShowForm(false)}
+                    disabled={submitting}
+                  onClick={() => setShowForm(false)}
                   >
                     Cancel
                   </button>
@@ -318,7 +356,8 @@ export default function ResourceManagementPage() {
               title="No courts or grounds added yet"
               description="Add at least one court, turf, or ground so players can book slots."
               action={
-                <button type="button" className="btn btn-primary btn-sm" onClick={openCreateForm}>
+                <button type="button" className="btn btn-primary btn-sm" disabled={loadingResources || submitting || toggling || showForm}
+                  onClick={openCreateForm}>
                   Add First Resource
                 </button>
               }
@@ -358,6 +397,7 @@ export default function ResourceManagementPage() {
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
+                              disabled={showForm || submitting || toggling}
                               onClick={() => openEditForm(r)}
                             >
                               <Edit3 size={14} /> Edit
@@ -365,6 +405,7 @@ export default function ResourceManagementPage() {
                             <button
                               type="button"
                               className={`btn btn-sm ${r.active ? 'btn-danger-outline' : 'btn-primary'}`}
+                              disabled={showForm || submitting || toggling}
                               onClick={() => handleToggleActive(r.id)}
                             >
                               <Power size={14} /> {r.active ? 'Deactivate' : 'Activate'}

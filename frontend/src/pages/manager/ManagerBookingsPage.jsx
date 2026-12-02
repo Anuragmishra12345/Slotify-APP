@@ -1,22 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { formatDateTime, parseBookingTime, getManagerBookingActions } from '../../utils/dateTime';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardList, RotateCcw } from 'lucide-react';
 import venueApi from '../../api/venueApi';
 import bookingApi from '../../api/bookingApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 import StatusBadge from '../../components/common/StatusBadge';
 import ConfirmModal from '../../components/common/ConfirmModal';
-
-function formatDateTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
 
 export default function ManagerBookingsPage() {
   const [venues, setVenues] = useState([]);
@@ -32,21 +25,40 @@ export default function ManagerBookingsPage() {
 
   // V6: Load manager venues for dropdown
   useEffect(() => {
+    const controller = new AbortController();
     venueApi
-      .getManagerVenues()
-      .then((res) => setVenues(Array.isArray(res.data) ? res.data : []))
+      .getManagerVenues({ signal: controller.signal })
+      .then((res) => { if (!controller.signal.aborted) setVenues(Array.isArray(res.data) ? res.data : []); })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
+
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, []);
+
+  const listController = useRef(null);
+  const mutationLock = useRef(false);
+  useEffect(() => () => listController.current?.abort(), []);
 
   // B9: Load matching bookings
   const fetchBookings = useCallback((activeFilters) => {
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
     setLoading(true);
     setError('');
     bookingApi
-      .getManagerBookings(activeFilters)
-      .then((res) => setBookings(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load bookings.')))
-      .finally(() => setLoading(false));
+      .getManagerBookings(activeFilters, { signal: controller.signal })
+      .then((res) => !controller.signal.aborted && setBookings(Array.isArray(res.data) ? res.data : []))
+      .catch((err) => !controller.signal.aborted && !isRequestCancelled(err) && setError(getApiErrorMessage(err, 'Failed to load bookings.')))
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
   }, []);
 
   useEffect(() => {
@@ -55,7 +67,15 @@ export default function ManagerBookingsPage() {
 
   // B10: Update booking operational status
   const handleConfirmStatusUpdate = async () => {
-    if (!statusModal) return;
+    if (!statusModal || mutationLock.current) return;
+    const actions = getManagerBookingActions(statusModal.booking, Date.now());
+    const allowed = { CANCELLED: actions.canCancel, COMPLETED: actions.canComplete, NO_SHOW: actions.canMarkNoShow };
+    if (!allowed[statusModal.nextStatus]) {
+      setStatusModal(null);
+      setError('This booking action is no longer available.');
+      return;
+    }
+    mutationLock.current = true;
     setUpdating(true);
     setError('');
     setSuccess('');
@@ -70,6 +90,7 @@ export default function ManagerBookingsPage() {
       setStatusModal(null);
       setError(getApiErrorMessage(err, 'Failed to update booking status.'));
     } finally {
+      mutationLock.current = false;
       setUpdating(false);
     }
   };
@@ -89,6 +110,7 @@ export default function ManagerBookingsPage() {
             <label className="form-label">Venue</label>
             <select
               className="form-control"
+              disabled={updating}
               value={filters.venueId}
               onChange={(e) => setFilters({ ...filters, venueId: e.target.value })}
             >
@@ -105,6 +127,7 @@ export default function ManagerBookingsPage() {
             <label className="form-label">Status</label>
             <select
               className="form-control"
+              disabled={updating}
               value={filters.status}
               onChange={(e) => setFilters({ ...filters, status: e.target.value })}
             >
@@ -121,6 +144,7 @@ export default function ManagerBookingsPage() {
             <input
               type="date"
               className="form-control"
+              disabled={updating}
               value={filters.date}
               onChange={(e) => setFilters({ ...filters, date: e.target.value })}
             />
@@ -129,6 +153,7 @@ export default function ManagerBookingsPage() {
           <button
             type="button"
             className="btn btn-secondary"
+            disabled={updating}
             onClick={() => setFilters({ venueId: '', status: '', date: '' })}
           >
             <RotateCcw size={15} /> Reset Filters
@@ -162,6 +187,11 @@ export default function ManagerBookingsPage() {
               <tbody>
                 {bookings.map((b) => {
                   const id = b.id || b.bookingId;
+                  const startTime = parseBookingTime(b.startAt);
+                  const endTime = parseBookingTime(b.endAt);
+                  const isConfirmed = b.status === 'CONFIRMED';
+                  const validWindow = Number.isFinite(startTime) && Number.isFinite(endTime) && endTime > startTime;
+                  const { canCancel, canComplete, canMarkNoShow } = getManagerBookingActions(b, now);
                   return (
                     <tr key={id}>
                       <td>
@@ -194,37 +224,45 @@ export default function ManagerBookingsPage() {
                         <StatusBadge status={b.status} />
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        {b.status === 'CONFIRMED' ? (
+                        {canCancel || canComplete || canMarkNoShow ? (
                           <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() =>
-                                setStatusModal({ booking: b, nextStatus: 'COMPLETED' })
-                              }
-                            >
-                              Complete
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => setStatusModal({ booking: b, nextStatus: 'NO_SHOW' })}
-                            >
-                              No-Show
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger-outline btn-sm"
-                              onClick={() =>
-                                setStatusModal({ booking: b, nextStatus: 'CANCELLED' })
-                              }
-                            >
-                              Cancel
-                            </button>
+                            {canComplete && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() =>
+                                  setStatusModal({ booking: b, nextStatus: 'COMPLETED' })
+                                }
+                              >
+                                Complete
+                              </button>
+                            )}
+                            {canMarkNoShow && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => setStatusModal({ booking: b, nextStatus: 'NO_SHOW' })}
+                              >
+                                No-Show
+                              </button>
+                            )}
+                            {canCancel && (
+                              <button
+                                type="button"
+                                className="btn btn-danger-outline btn-sm"
+                                onClick={() =>
+                                  setStatusModal({ booking: b, nextStatus: 'CANCELLED' })
+                                }
+                              >
+                                Cancel
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                            No actions
+                            {isConfirmed && validWindow && now >= startTime && now < endTime
+                              ? 'Booking in progress'
+                              : 'No actions'}
                           </span>
                         )}
                       </td>
@@ -245,7 +283,7 @@ export default function ManagerBookingsPage() {
         confirmVariant={statusModal?.nextStatus === 'CANCELLED' ? 'danger' : 'primary'}
         loading={updating}
         onConfirm={handleConfirmStatusUpdate}
-        onCancel={() => setStatusModal(null)}
+        onCancel={() => { if (!mutationLock.current) setStatusModal(null); }}
       />
     </DashboardLayout>
   );

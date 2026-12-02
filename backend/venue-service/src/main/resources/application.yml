@@ -4,11 +4,22 @@ server:
 spring:
   application:
     name: venue-service
+
+  cloud:
+    openfeign:
+      client:
+        config:
+          booking-service:
+            connectTimeout: 3000
+            readTimeout: 5000
+            loggerLevel: basic
+
   datasource:
-    url: jdbc:mysql://localhost:3306/slotify_venue_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:MySql@123}
+    url: ${VENUE_DB_URL:jdbc:mysql://localhost:3306/slotify_venue_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
+
   jpa:
     hibernate:
       ddl-auto: update
@@ -17,6 +28,18 @@ spring:
       hibernate:
         format_sql: true
 
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 5MB
+      max-request-size: 6MB
+
 app:
   jwt:
-    secret: "U3BvcnRzU2xvdGlmeVN1cGVyU2VjcmV0SldUS2V5MjAyNkZvcldpcm9DYXBzdG9uZSEh"
+    secret: ${JWT_SECRET}
+
+  internal:
+    api-key: ${INTERNAL_API_KEY}
+
+  services:
+    booking-url: ${BOOKING_SERVICE_URL:http://localhost:8083}

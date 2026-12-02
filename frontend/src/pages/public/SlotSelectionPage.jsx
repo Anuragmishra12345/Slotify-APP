@@ -9,13 +9,7 @@ import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 
-function getTodayIsoDate() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
+import { getTodayIsoDate, parseBookingTime } from '../../utils/dateTime';
 
 export default function SlotSelectionPage() {
   const { venueId } = useParams();
@@ -38,15 +32,28 @@ export default function SlotSelectionPage() {
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [error, setError] = useState('');
 
+  const [now, setNow] = useState(Date.now);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const slotIsOpen = (slot, time = now) => Boolean(slot?.available && parseBookingTime(slot.startAt) > time && parseBookingTime(slot.endAt) > parseBookingTime(slot.startAt));
+
   // Load venue & active resources (V3 & V4)
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoadingInit(true);
+    setVenue(null);
+    setResources([]);
+    setAvailability(null);
+    setSelectedSlot(null);
     setError('');
 
     Promise.all([
-      venueApi.getPublicVenueById(venueId),
-      venueApi.getPublicVenueResources(venueId),
+      venueApi.getPublicVenueById(venueId, { signal: controller.signal }),
+      venueApi.getPublicVenueResources(venueId, { signal: controller.signal }),
     ])
       .then(([venueRes, resList]) => {
         if (!active) return;
@@ -70,19 +77,26 @@ export default function SlotSelectionPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, [venueId]);
 
   // Load slot availability whenever resourceId or date changes (B1)
   useEffect(() => {
-    if (!selectedResourceId || !selectedDate) return;
+    setAvailability(null);
+    setSelectedSlot(null);
+    if (loadingInit || !venue || String(venue.id) !== String(venueId) || !resources.some(r => String(r.id) === selectedResourceId) || !selectedDate || selectedDate < getTodayIsoDate()) {
+      setLoadingSlots(false);
+      return;
+    }
     let active = true;
+    const controller = new AbortController();
     setLoadingSlots(true);
     setSelectedSlot(null);
     setError('');
 
     bookingApi
-      .getResourceAvailability(selectedResourceId, selectedDate)
+      .getResourceAvailability(selectedResourceId, selectedDate, { signal: controller.signal })
       .then((res) => {
         if (!active) return;
         setAvailability(res.data);
@@ -98,23 +112,31 @@ export default function SlotSelectionPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [selectedResourceId, selectedDate]);
+  }, [selectedResourceId, selectedDate, loadingInit, resources, venue, venueId, refresh]);
 
   const selectedResource = resources.find((r) => String(r.id) === String(selectedResourceId));
 
   const handleResourceChange = (id) => {
+    setAvailability(null);
+    setSelectedSlot(null);
     setSelectedResourceId(String(id));
     setSearchParams({ resourceId: String(id), date: selectedDate });
   };
 
   const handleDateChange = (nextDate) => {
+    setAvailability(null);
+    setSelectedSlot(null);
     setSelectedDate(nextDate);
     setSearchParams({ resourceId: String(selectedResourceId), date: nextDate });
   };
 
   const handleProceed = () => {
-    if (!selectedSlot || !selectedResource || !venue) return;
+    if (loadingSlots || !selectedResource || !venue || !slotIsOpen(selectedSlot, Date.now())) {
+      setError('Select a valid future slot. Refresh availability if needed.');
+      return;
+    }
 
     if (!isAuthenticated) {
       navigate('/login', {
@@ -252,9 +274,10 @@ export default function SlotSelectionPage() {
                     <Clock size={17} color="var(--brand-primary)" />
                     Available Slots for {selectedDate}
                   </h2>
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={loadingSlots} onClick={() => { setAvailability(null); setSelectedSlot(null); setRefresh(v => v + 1); }}>Refresh Slots</button>
                   {availability && (
                     <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                      {slots.filter((s) => s.available).length} of {slots.length} open
+                      {slots.filter((s) => slotIsOpen(s)).length} of {slots.length} open
                     </span>
                   )}
                 </div>
@@ -275,7 +298,7 @@ export default function SlotSelectionPage() {
                           <button
                             key={slot.startAt || `${slot.start}-${slot.end}`}
                             type="button"
-                            disabled={!slot.available}
+                            disabled={!slotIsOpen(slot)}
                             className={`slot-tile ${isSelected ? 'selected' : ''}`}
                             onClick={() => setSelectedSlot(slot)}
                           >
@@ -295,13 +318,13 @@ export default function SlotSelectionPage() {
                               )}
                             </div>
 
-                            {slot.available ? (
+                            {slotIsOpen(slot) ? (
                               <div style={{ fontSize: '0.84rem', color: 'var(--brand-primary)', fontWeight: 600 }}>
                                 ₹{slot.price} · Available
                               </div>
                             ) : (
                               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                                {slot.unavailableReason || 'Unavailable'}
+                                {slot.unavailableReason || 'Unavailable / Past'}
                               </div>
                             )}
                           </button>
@@ -364,6 +387,7 @@ export default function SlotSelectionPage() {
                       className="btn btn-primary btn-lg"
                       style={{ width: '100%', marginTop: 6 }}
                       onClick={handleProceed}
+                      disabled={loadingSlots || !slotIsOpen(selectedSlot)}
                     >
                       {isAuthenticated ? 'Continue to Review' : 'Sign In to Book'}
                       <ArrowRight size={16} />

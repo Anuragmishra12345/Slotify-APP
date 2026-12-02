@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export default function ConfirmModal({
@@ -12,13 +13,47 @@ export default function ConfirmModal({
   onCancel,
   children,
 }) {
+  const titleId = useId();
+  const dialogRef = useRef(null);
+  const cancelRef = useRef(null);
+  const latest = useRef({ loading, onCancel });
+  useEffect(() => { latest.current = { loading, onCancel }; }, [loading, onCancel]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.activeElement;
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    (cancelRef.current?.disabled ? dialogRef.current : cancelRef.current)?.focus();
+    const handleKey = (event) => {
+      if (event.key === 'Escape' && !latest.current.loading) {
+        event.preventDefault();
+        latest.current.onCancel?.();
+      }
+      if (event.key !== 'Tab') return;
+      const items = Array.from(dialogRef.current?.querySelectorAll(
+        'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
+      ) || []).filter(el => el.getClientRects().length > 0);
+      const first = items[0], last = items[items.length - 1];
+      if (!first) { event.preventDefault(); dialogRef.current?.focus(); }
+      else if (!items.includes(document.activeElement) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+      document.body.style.overflow = oldOverflow;
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [isOpen]);
   if (!isOpen) return null;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <div className="modal-card">
+    <div className="modal-backdrop">
+      <div className="modal-card" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={loading}>
         <div className="modal-header">
-          <h3 style={{ fontSize: '1.05rem', margin: 0 }}>{title}</h3>
+          <h3 id={titleId} style={{ fontSize: '1.05rem', margin: 0 }}>{title}</h3>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -39,6 +74,7 @@ export default function ConfirmModal({
           <button
             type="button"
             className="btn btn-secondary"
+            ref={cancelRef}
             onClick={onCancel}
             disabled={loading}
           >

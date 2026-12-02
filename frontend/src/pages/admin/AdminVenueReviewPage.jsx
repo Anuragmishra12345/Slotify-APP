@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ClipboardCheck, MapPin, X } from 'lucide-react';
 import adminApi from '../../api/adminApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 import StatusBadge from '../../components/common/StatusBadge';
+import VenueImage from '../../components/common/VenueImage';
 import ConfirmModal from '../../components/common/ConfirmModal';
 
 export default function AdminVenueReviewPage() {
@@ -18,34 +19,43 @@ export default function AdminVenueReviewPage() {
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
   const [processing, setProcessing] = useState(false);
+  const processingRef = useRef(false);
+  const requestRef = useRef(null);
 
   // V13: Load all pending venue submissions
   const loadPending = useCallback(() => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
     setError('');
-    adminApi
-      .getVenues('PENDING')
-      .then((res) => setVenues(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load pending venues.')))
-      .finally(() => setLoading(false));
+    return adminApi
+      .getVenues('PENDING', { signal: controller.signal })
+      .then((res) => { if (!controller.signal.aborted) setVenues(Array.isArray(res.data) ? res.data : []); })
+      .catch((err) => { if (!controller.signal.aborted && !isRequestCancelled(err)) setError(getApiErrorMessage(err, 'Failed to load pending venues.')); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
   }, []);
 
   useEffect(() => {
     loadPending();
+    return () => requestRef.current?.abort();
   }, [loadPending]);
 
   // V14: Approve venue
   const handleApprove = async (venue) => {
     setError('');
     setSuccess('');
+    if (processingRef.current) return;
+    processingRef.current = true;
     setProcessing(true);
     try {
       await adminApi.approveVenue(venue.id);
       setSuccess(`"${venue.name}" has been approved and is now live for customers.`);
-      loadPending();
+      await loadPending();
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to approve venue.'));
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   };
@@ -58,6 +68,8 @@ export default function AdminVenueReviewPage() {
       return;
     }
 
+    if (processingRef.current) return;
+    processingRef.current = true;
     setProcessing(true);
     setError('');
     setSuccess('');
@@ -66,11 +78,12 @@ export default function AdminVenueReviewPage() {
       setSuccess(`"${rejectTarget.name}" has been rejected.`);
       setRejectTarget(null);
       setRejectReason('');
-      loadPending();
+      await loadPending();
     } catch (err) {
       setRejectTarget(null);
       setError(getApiErrorMessage(err, 'Failed to reject venue.'));
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   };
@@ -95,6 +108,7 @@ export default function AdminVenueReviewPage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {venues.map((v) => (
             <div key={v.id} className="card card-body">
+              <VenueImage venueId={v.id} imageUrl={v.imageUrl} access="admin" alt={v.name} style={{ height: 200, marginBottom: 16, overflow: 'hidden' }} />
               <div
                 style={{
                   display: 'flex',
@@ -104,7 +118,7 @@ export default function AdminVenueReviewPage() {
                   gap: 16,
                 }}
               >
-                <div style={{ flex: 1, minWidth: 260 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                     <h3 style={{ fontSize: '1.15rem', margin: 0 }}>{v.name}</h3>
                     <StatusBadge status={v.status} />
@@ -177,7 +191,7 @@ export default function AdminVenueReviewPage() {
         confirmVariant="danger"
         loading={processing}
         onConfirm={handleRejectConfirm}
-        onCancel={() => setRejectTarget(null)}
+        onCancel={() => { if (!processingRef.current) setRejectTarget(null); }}
       >
         <div className="form-group" style={{ marginBottom: 0 }}>
           <label htmlFor="reject-reason" className="form-label">
@@ -189,6 +203,7 @@ export default function AdminVenueReviewPage() {
             placeholder="e.g. Please provide a valid street address and venue rules."
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
+            disabled={processing}
             required
           />
         </div>

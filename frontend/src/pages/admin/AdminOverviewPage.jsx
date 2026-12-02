@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Search, ShieldOff } from 'lucide-react';
 import adminApi from '../../api/adminApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 import StatusBadge from '../../components/common/StatusBadge';
+import VenueImage from '../../components/common/VenueImage';
 import ConfirmModal from '../../components/common/ConfirmModal';
 
 export default function AdminOverviewPage() {
@@ -30,27 +31,35 @@ export default function AdminOverviewPage() {
   const [suspendTarget, setSuspendTarget] = useState(null);
   const [suspendReason, setSuspendReason] = useState('');
   const [processing, setProcessing] = useState(false);
+  const processingRef = useRef(false);
+  const requestRef = useRef(null);
 
   // V13: Load all venues
   const fetchVenues = useCallback((status) => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoadingVenues(true);
     setError('');
-    adminApi
-      .getVenues(status)
-      .then((res) => setVenues(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load venues.')))
-      .finally(() => setLoadingVenues(false));
+    return adminApi
+      .getVenues(status, { signal: controller.signal })
+      .then((res) => { if (!controller.signal.aborted) setVenues(Array.isArray(res.data) ? res.data : []); })
+      .catch((err) => { if (!controller.signal.aborted && !isRequestCancelled(err)) setError(getApiErrorMessage(err, 'Failed to load venues.')); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingVenues(false); });
   }, []);
 
   // A7: Load users
   const fetchUsers = useCallback((search, role) => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoadingUsers(true);
     setError('');
-    adminApi
-      .getUsers({ search, role })
-      .then((res) => setUsers(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load user directory.')))
-      .finally(() => setLoadingUsers(false));
+    return adminApi
+      .getUsers({ search, role }, { signal: controller.signal })
+      .then((res) => { if (!controller.signal.aborted) setUsers(Array.isArray(res.data) ? res.data : []); })
+      .catch((err) => { if (!controller.signal.aborted && !isRequestCancelled(err)) setError(getApiErrorMessage(err, 'Failed to load user directory.')); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingUsers(false); });
   }, []);
 
   useEffect(() => {
@@ -59,20 +68,24 @@ export default function AdminOverviewPage() {
     } else {
       fetchUsers(userSearch, userRoleFilter);
     }
+    return () => requestRef.current?.abort();
   }, [activeTab, venueStatusFilter, userRoleFilter, fetchVenues, fetchUsers]);
 
   // V14: Approve / Reactivate venue
   const handleApproveVenue = async (venue) => {
     setError('');
     setSuccess('');
+    if (processingRef.current) return;
+    processingRef.current = true;
     setProcessing(true);
     try {
       await adminApi.approveVenue(venue.id);
       setSuccess(`"${venue.name}" is now APPROVED.`);
-      fetchVenues(venueStatusFilter);
+      await fetchVenues(venueStatusFilter);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to approve venue.'));
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   };
@@ -80,6 +93,8 @@ export default function AdminOverviewPage() {
   // V16: Suspend venue
   const handleSuspendConfirm = async () => {
     if (!suspendTarget) return;
+    if (processingRef.current) return;
+    processingRef.current = true;
     setProcessing(true);
     setError('');
     setSuccess('');
@@ -88,11 +103,12 @@ export default function AdminOverviewPage() {
       setSuccess(`"${suspendTarget.name}" has been suspended.`);
       setSuspendTarget(null);
       setSuspendReason('');
-      fetchVenues(venueStatusFilter);
+      await fetchVenues(venueStatusFilter);
     } catch (err) {
       setSuspendTarget(null);
       setError(getApiErrorMessage(err, 'Failed to suspend venue.'));
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   };
@@ -114,6 +130,7 @@ export default function AdminOverviewPage() {
         <button
           type="button"
           className={`tab-btn ${activeTab === 'VENUES' ? 'active' : ''}`}
+          disabled={processing}
           onClick={() => setActiveTab('VENUES')}
         >
           All Venues
@@ -121,6 +138,7 @@ export default function AdminOverviewPage() {
         <button
           type="button"
           className={`tab-btn ${activeTab === 'USERS' ? 'active' : ''}`}
+          disabled={processing}
           onClick={() => setActiveTab('USERS')}
         >
           All Users
@@ -139,6 +157,7 @@ export default function AdminOverviewPage() {
                   key={st || 'ALL'}
                   type="button"
                   className={`chip ${venueStatusFilter === st ? 'active' : ''}`}
+                  disabled={processing}
                   onClick={() => setVenueStatusFilter(st)}
                 >
                   {st || 'All Venues'}
@@ -168,6 +187,7 @@ export default function AdminOverviewPage() {
                     {venues.map((v) => (
                       <tr key={v.id}>
                         <td>
+                          <VenueImage venueId={v.id} imageUrl={v.imageUrl} access="admin" alt={v.name} style={{ width: 100, height: 64, marginBottom: 6, overflow: 'hidden' }} />
                           <strong>{v.name}</strong>
                           <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                             {v.address}
@@ -303,7 +323,7 @@ export default function AdminOverviewPage() {
         confirmVariant="danger"
         loading={processing}
         onConfirm={handleSuspendConfirm}
-        onCancel={() => setSuspendTarget(null)}
+        onCancel={() => { if (!processingRef.current) setSuspendTarget(null); }}
       >
         <div className="form-group" style={{ marginBottom: 0 }}>
           <label htmlFor="suspend-reason" className="form-label">

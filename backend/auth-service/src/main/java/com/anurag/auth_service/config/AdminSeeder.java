@@ -18,13 +18,13 @@ public class AdminSeeder implements CommandLineRunner {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
 
-    @Value("${app.admin.name:Platform Admin}")
+    @Value("${app.admin.name}")
     private String adminName;
 
-    @Value("${app.admin.email:admin@slotify.com}")
+    @Value("${app.admin.email}")
     private String adminEmail;
 
-    @Value("${app.admin.password:Admin@123}")
+    @Value("${app.admin.password}")
     private String adminPassword;
 
     @Override

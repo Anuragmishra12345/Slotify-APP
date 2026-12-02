@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, Eye, Search, XCircle } from 'lucide-react';
 import bookingApi from '../../api/bookingApi';
@@ -16,13 +16,7 @@ const TABS = [
   { key: 'ALL', label: 'All Bookings' },
 ];
 
-function formatDateTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
+import { formatDateTime, canCustomerCancelBooking, CANCELLATION_CUTOFF_HOURS } from '../../utils/dateTime';
 
 export default function MyBookingsPage() {
   const [activeTab, setActiveTab] = useState('UPCOMING');
@@ -39,41 +33,69 @@ export default function MyBookingsPage() {
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelling, setCancelling] = useState(false);
 
+  const listController = useRef(null);
+  const detailController = useRef(null);
+  const cancelLock = useRef(false);
+  const activeTabRef = useRef(activeTab);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(timer); detailController.current?.abort(); listController.current?.abort(); };
+  }, []);
+
   const fetchBookings = useCallback((filter) => {
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
     setLoading(true);
     setError('');
     bookingApi
-      .getMyBookings(filter)
+      .getMyBookings(filter, { signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
         setBookings(Array.isArray(res.data) ? res.data : []);
       })
       .catch((err) => {
+        if (controller.signal.aborted) return;
+        setBookings([]);
         setError(getApiErrorMessage(err, 'Failed to load your bookings.'));
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
   }, []);
 
   useEffect(() => {
+    activeTabRef.current = activeTab;
     fetchBookings(activeTab);
+    return () => listController.current?.abort();
   }, [activeTab, fetchBookings]);
 
   const handleOpenDetails = async (bookingId) => {
+    detailController.current?.abort();
+    const controller = new AbortController();
+    detailController.current = controller;
     setLoadingDetail(true);
     setError('');
     try {
-      const res = await bookingApi.getBookingById(bookingId);
-      setDetailBooking(res.data);
+      const res = await bookingApi.getBookingById(bookingId, { signal: controller.signal });
+      if (!controller.signal.aborted) setDetailBooking(res.data);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(getApiErrorMessage(err, 'Unable to fetch booking receipt.'));
     } finally {
-      setLoadingDetail(false);
+      if (!controller.signal.aborted) setLoadingDetail(false);
     }
   };
 
   const handleConfirmCancel = async () => {
-    if (!cancelTarget) return;
+    if (!cancelTarget || cancelLock.current) return;
+    if (!canCustomerCancelBooking(cancelTarget, Date.now())) {
+      setCancelTarget(null);
+      setError('The cancellation deadline has passed.');
+      return;
+    }
+    cancelLock.current = true;
     setCancelling(true);
     setError('');
     setSuccessMsg('');
@@ -81,11 +103,12 @@ export default function MyBookingsPage() {
       await bookingApi.cancelBooking(cancelTarget.id || cancelTarget.bookingId);
       setCancelTarget(null);
       setSuccessMsg('Booking cancelled successfully. The slot is now released.');
-      fetchBookings(activeTab);
+      fetchBookings(activeTabRef.current);
     } catch (err) {
       setCancelTarget(null);
       setError(getApiErrorMessage(err, 'Unable to cancel booking (may be within 2-hour cutoff).'));
     } finally {
+      cancelLock.current = false;
       setCancelling(false);
     }
   };
@@ -150,7 +173,7 @@ export default function MyBookingsPage() {
                 <tbody>
                   {bookings.map((b) => {
                     const id = b.id || b.bookingId;
-                    const canCancel = b.status === 'CONFIRMED';
+                    const canCancel = canCustomerCancelBooking(b, now);
                     return (
                       <tr key={id}>
                         <td>
@@ -187,6 +210,7 @@ export default function MyBookingsPage() {
                                 type="button"
                                 className="btn btn-danger-outline btn-sm"
                                 onClick={() => setCancelTarget(b)}
+                                disabled={cancelling}
                               >
                                 <XCircle size={14} /> Cancel
                               </button>
@@ -249,13 +273,13 @@ export default function MyBookingsPage() {
         <ConfirmModal
           isOpen={Boolean(cancelTarget)}
           title="Cancel Booking?"
-          message={`Are you sure you want to cancel ${cancelTarget?.bookingReference || 'this booking'} for ${cancelTarget?.resourceName || 'this court'}? Cancellations are only permitted at least 2 hours before start time.`}
+          message={`Are you sure you want to cancel ${cancelTarget?.bookingReference || 'this booking'} for ${cancelTarget?.resourceName || 'this court'}? Cancellations are only permitted at least ${CANCELLATION_CUTOFF_HOURS} hours before start time.`}
           confirmLabel="Yes, Cancel Booking"
           cancelLabel="Keep Booking"
           confirmVariant="danger"
           loading={cancelling}
           onConfirm={handleConfirmCancel}
-          onCancel={() => setCancelTarget(null)}
+          onCancel={() => { if (!cancelLock.current) setCancelTarget(null); }}
         />
       </div>
     </section>

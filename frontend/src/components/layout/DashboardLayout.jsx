@@ -32,7 +32,7 @@ export default function DashboardLayout({ title, subtitle, actions, children }) 
 
   return (
     <div className="dashboard-shell">
-      <aside className="dashboard-sidebar" aria-label="Portal Navigation">
+      <nav className="dashboard-sidebar" aria-label="Portal Navigation">
         <div className="sidebar-section-label">
           {isAdmin ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -51,15 +51,15 @@ export default function DashboardLayout({ title, subtitle, actions, children }) 
               to={item.to}
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
             >
-              <Icon size={17} />
+              <Icon size={17} aria-hidden="true" />
               <span>{item.label}</span>
             </NavLink>
           );
         })}
-      </aside>
+      </nav>
 
       <main className="dashboard-main">
-        {(title || actions) && (
+        {(title || subtitle || actions) && (
           <div className="page-header">
             <div>
               {title && <h1 className="page-title">{title}</h1>}

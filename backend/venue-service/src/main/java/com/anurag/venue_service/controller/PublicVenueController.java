@@ -8,7 +8,11 @@ import com.anurag.venue_service.service.VenueService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
+import com.anurag.venue_service.entity.VenueImage;
+import com.anurag.venue_service.service.ImageUploadService;
+import org.springframework.http.MediaType;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.CacheControl;
 import java.util.List;
 
 @RestController
@@ -18,11 +22,34 @@ public class PublicVenueController {
 
     private final VenueService venueService;
     private final ResourceService resourceService;
+    private final ImageUploadService imageUploadService;
 
     // V1: List all sports
     @GetMapping("/sports")
     public ResponseEntity<List<SportDto>> getAllSports() {
         return ResponseEntity.ok(venueService.getAllSports());
+    }
+
+    // Retrieve image of an approved venue
+
+    @GetMapping("/venues/{venueId}/image")
+    public ResponseEntity<byte[]> getVenueImage(
+            @PathVariable Long venueId) {
+
+        VenueImage image =
+                imageUploadService.getPublicImage(venueId);
+
+        return ResponseEntity.ok()
+                .contentType(
+                        MediaType.parseMediaType(
+                                image.getContentType()
+                        )
+                )
+                .contentLength(image.getFileSize())
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .body(image.getImageData());
     }
 
     // V2: Browse & filter APPROVED venues

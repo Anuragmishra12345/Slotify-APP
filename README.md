@@ -1,8 +1,10 @@
 # Sports Slotify (`Slotify-APP`)
 
-**Sports Slotify** is a full-stack, microservices-based sports venue discovery and real-time court/ground slot booking platform built with **Java 22, Spring Boot, Spring Cloud Gateway, OpenFeign, Spring Security (JWT), MySQL 8**, and **React 19 + Vite**.
+**Sports Slotify** is a full-stack, microservices-based sports venue discovery and real-time court/ground slot booking platform built with **Java 21 (JDK 22 also usable), Spring Boot, Spring Cloud Gateway, OpenFeign, Spring Security (JWT), MySQL 8**, and **React 19 + Vite**.
 
 It enables **Customers** to discover approved sports arenas, inspect real-time date-wise slot availability, and book courts/grounds without double-booking conflicts; **Venue Managers** to register facilities, configure 7-day operating schedules, manage courts/turfs and pricing, block maintenance windows, and track reservations; and **Platform Admins** to moderate venue listings, inspect user directories, and monitor cross-service platform metrics.
+
+> **Documentation status:** This README describes the intended updated implementation, including the recent image and booking-consistency changes. The previous project archive was checked for existing routes and build configuration; the final locally updated application has not yet been compiled or integration-tested.
 
 ---
 
@@ -13,11 +15,14 @@ It enables **Customers** to discover approved sports arenas, inspect real-time d
 3. [Technology Stack](#technology-stack)
 4. [Project Directory Structure](#project-directory-structure)
 5. [How Everything Works Under the Hood](#how-everything-works-under-the-hood)
-6. [Complete Backend REST API Reference (39 Endpoints)](#complete-backend-rest-api-reference-39-endpoints)
-7. [Frontend Pages & API Integration Map (17 Pages)](#frontend-pages--api-integration-map-17-pages)
+6. [Complete Backend REST API Reference (46 Endpoints)](#complete-backend-rest-api-reference-46-endpoints)
+7. [Frontend Pages & API Integration Map (18 Pages)](#frontend-pages--api-integration-map-18-pages)
 8. [Local Setup & Installation Guide](#local-setup--installation-guide)
-9. [Default Seeded Data & Test Credentials](#default-seeded-data--test-credentials)
+9. [Default Seeded Data & Admin Access](#default-seeded-data--admin-access)
 10. [Running Unit Tests](#running-unit-tests)
+11. [How to Use Sports Slotify](#how-to-use-sports-slotify)
+12. [Verification and Troubleshooting](#verification-and-troubleshooting)
+13. [Deployment and Security Notes](#deployment-and-security-notes)
 
 ---
 
@@ -59,6 +64,8 @@ Sports Slotify follows the **Database-per-Service** microservices pattern behind
    └──────────────────┘         └──────────────────┘              └──────────────────┘
 ```
 
+Booking Service calls Auth and Venue Services; Venue Service also calls Booking Service to check active reservations before incompatible changes. Internal requests use `X-Internal-API-Key` and are not routed through the public gateway. Venue images are stored in the Venue Service database.
+
 ### Microservices Overview
 
 | Service | Port | MySQL Database | Responsibility |
@@ -78,7 +85,7 @@ Sports Slotify follows the **Database-per-Service** microservices pattern behind
 * **`MANAGER`:** Register new sports venues, edit venue details, customize 7-day weekly operating hours, add/edit/toggle courts and pricing, block maintenance windows, and mark reservations as `COMPLETED`, `NO_SHOW`, or `CANCELLED`.
 * **`ADMIN`:** Review and moderate venue submissions (`APPROVE`, `REJECT` with reason, `SUSPEND`), search the user directory by role or keyword, and view platform-wide cross-service metrics.
 
-### 2. Zero Double-Booking Concurrency Protection
+### 2. Double-Booking Concurrency Protection
 * Every bookable resource maintains a dedicated lock row in `slotify_booking_db.resource_locks`.
 * When a customer submits a booking, `booking-service` acquires a **`LockModeType.PESSIMISTIC_WRITE`** (`SELECT ... FOR UPDATE`) lock on that resource before checking overlapping bookings and blocked periods—serializing concurrent requests for the exact same court and time window.
 
@@ -96,14 +103,27 @@ Sports Slotify follows the **Database-per-Service** microservices pattern behind
 
 ### 5. Cancellation Cutoff Policy
 * Customers can cancel a `CONFIRMED` booking only if the current time is at least **2 hours** (`app.booking.cancellation-cutoff-hours=2`) prior to `startAt`.
-* Venue Managers are exempt from the 2-hour window for their own venues so they can handle on-site cancellations or weather disruptions.
+* Venue Managers are exempt from the 2-hour window for their own venues but may cancel only before the booking starts. Customers may cancel exactly at the cutoff. Managers may mark a confirmed booking completed or no-show only at or after its end. Terminal statuses cannot be changed.
+
+### 6. Venue Cover Images
+* One uploaded image per venue, stored as a MySQL `LONGBLOB` in `venue_images`, separate from venue metadata.
+* JPEG, PNG and WebP, maximum 5 MB; declared MIME type and file signature are checked. External HTTP(S) image URLs remain supported.
+* Managers can upload, replace, preview and delete their own images; admins can preview images for all statuses. Public uploaded images are available only for approved venues.
+* Save a new venue before uploading its image. If upload fails, retry the image operation rather than creating a duplicate venue.
+
+### 7. Booking Consistency and Time Rules
+* Booking and maintenance creation share the resource lock. Booking times use Asia/Kolkata by default, same-day intervals and minute precision.
+* Upcoming or ongoing confirmed bookings prevent incompatible changes to venue hours, sports, address/city, resource sport/type/capacity/slot duration, deactivation and venue rejection/suspension. Name and price changes remain allowed; existing booking amounts are retained.
+* Default hour changes update weekly days still matching the previous defaults; customized days are preserved.
+* Conflicting changes return `409`; unavailable booking validation returns `503`. These cross-service prechecks are not atomic with booking creation, so a concurrent configuration change can still race a new booking.
+* The frontend uses shared time formatting, role-aware image previews, request cancellation and centralized error handling. A timed-out mutation may have succeeded; check the current state before retrying.
 
 ---
 
 ## Technology Stack
 
 ### Backend
-* **Language & Runtime:** Java 22
+* **Language & Runtime:** Java 21 (JDK 22 also usable)
 * **Framework:** Spring Boot 4.2.0
 * **API Gateway:** Spring Cloud Gateway (Reactive WebFlux)
 * **Inter-Service Communication:** Spring Cloud OpenFeign (`@FeignClient`)
@@ -153,7 +173,7 @@ Slotify-APP/
 │   │       │   │   ├── entity/                   # Role, User
 │   │       │   │   ├── exception/                # ApiException, GlobalExceptionHandler
 │   │       │   │   ├── repository/               # UserRepository
-│   │       │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig
+│   │       │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig, InternalApiKeyAuthenticationFilter
 │   │       │   │   └── service/                  # AuthService
 │   │       │   └── resources/application.yml
 │   │       └── test/java/com/anurag/auth_service/
@@ -165,6 +185,7 @@ Slotify-APP/
 │   │       ├── main/
 │   │       │   ├── java/com/anurag/venue_service/
 │   │       │   │   ├── VenueServiceApplication.java
+│   │       │   │   ├── client/                   # BookingServiceClient, FeignClientConfig
 │   │       │   │   ├── config/SportSeeder.java
 │   │       │   │   ├── controller/
 │   │       │   │   │   ├── PublicVenueController.java
@@ -172,11 +193,11 @@ Slotify-APP/
 │   │       │   │   │   ├── AdminVenueController.java
 │   │       │   │   │   └── InternalVenueController.java
 │   │       │   │   ├── dto/                      # VenueRequest/Response, ResourceRequest/Response, OperatingHourDto, Internal DTOs
-│   │       │   │   ├── entity/                   # Sport, Venue, VenueStatus, Resource, ResourceType, OperatingHour
+│   │       │   │   ├── entity/                   # Sport, Venue, VenueStatus, Resource, ResourceType, OperatingHour, VenueImage
 │   │       │   │   ├── exception/                # ApiException, GlobalExceptionHandler
-│   │       │   │   ├── repository/               # SportRepository, VenueRepository, ResourceRepository, OperatingHourRepository
-│   │       │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig
-│   │       │   │   └── service/                  # VenueService, ResourceService
+│   │       │   │   ├── repository/               # SportRepository, VenueRepository, ResourceRepository, OperatingHourRepository, VenueImageRepository
+│   │       │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig, InternalApiKeyAuthenticationFilter
+│   │       │   │   └── service/                  # VenueService, ResourceService, ImageUploadService, BookingValidationService
 │   │       │   └── resources/application.yml
 │   │       └── test/java/com/anurag/venue_service/
 │   │           └── VenueAndResourceServiceTest.java
@@ -187,18 +208,19 @@ Slotify-APP/
 │           ├── main/
 │           │   ├── java/com/anurag/booking_service/
 │           │   │   ├── BookingServiceApplication.java
-│           │   │   ├── client/                   # AuthServiceClient, VenueServiceClient (OpenFeign)
+│           │   │   ├── client/                   # AuthServiceClient, VenueServiceClient, FeignClientConfig (OpenFeign)
 │           │   │   ├── controller/
 │           │   │   │   ├── AvailabilityController.java
 │           │   │   │   ├── BookingController.java
 │           │   │   │   ├── ManagerBookingController.java
-│           │   │   │   └── AdminDashboardController.java
+│           │   │   │   ├── AdminDashboardController.java
+│           │   │   │   └── InternalBookingController.java
 │           │   │   ├── dto/                      # AvailabilityResponse, SlotDto, CreateBookingRequest, BookingResponse, AdminDashboardResponse
 │           │   │   ├── entity/                   # Booking, BookingStatus, BlockedPeriod, ResourceLock
 │           │   │   ├── exception/                # ApiException, GlobalExceptionHandler
 │           │   │   ├── repository/               # BookingRepository, BlockedPeriodRepository, ResourceLockRepository
-│           │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig
-│           │   │   └── service/                  # AvailabilityService, BookingService, BlockedPeriodService, AdminDashboardService
+│           │   │   ├── security/                 # AuthenticatedUser, JwtAuthenticationFilter, JwtService, SecurityConfig, InternalApiKeyAuthenticationFilter
+│           │   │   └── service/                  # AvailabilityService, BookingService, BlockedPeriodService, AdminDashboardService, ResourceLockService, BookingConsistencyService
 │           │   └── resources/application.yml
 │           └── test/java/com/anurag/booking_service/
 │               └── AvailabilityAndBookingServiceTest.java
@@ -208,10 +230,13 @@ Slotify-APP/
     ├── package.json
     ├── vite.config.js
     └── src/
-        ├── api/                                  # Axios instance & domain API modules (authApi, venueApi, bookingApi)
+        ├── api/                                  # Axios instance & domain API modules (authApi, venueApi, bookingApi, adminApi)
         ├── components/                           # Navbar, Footer, ProtectedRoute, SlotGrid, StatusBadge
         ├── context/                              # AuthContext (JWT persistence, user state, login/logout)
-        ├── pages/                                # All 17 Public, Customer, Manager & Admin pages
+        ├── pages/                                # All 18 Public, Customer, Manager & Admin pages
+        ├── routes/                               # ProtectedRoute, RoleRoute
+        ├── utils/                                # dateTime.js, imageUtils.js
+        ├── index.css
         ├── App.jsx
         └── main.jsx
 ```
@@ -233,14 +258,19 @@ Slotify-APP/
         3. Verifies zero overlap with `blocked_periods` and `CONFIRMED` rows in `bookings` using strict interval overlap math (`startA < endB && endA > startB`).
         4. Calculates the authoritative fee on the server, generates a unique reference (`SLT-XXXXXXXX`), persists the booking, and releases the lock on transaction commit.
 
-3. **CORS Architecture:**
+3. **Internal authentication and image flow:**
+    * Feign clients attach the shared internal API key. Downstream security checks the key independently of user JWTs.
+    * Uploads use multipart form data (`file`); the Venue Service stores bytes and metadata and sets the relative image URL `/api/venues/{venueId}/image`. Protected previews use authenticated blob requests.
+    * Before incompatible venue/resource changes, Venue Service checks Booking Service for confirmed bookings with `endAt` after the current time.
+
+4. **CORS Architecture:**
     * CORS is configured exclusively in `api-gateway` (`http://localhost:5173`) and explicitly disabled (`cors.disable()`) in `auth-service`, `venue-service`, and `booking-service` to prevent duplicate `Access-Control-Allow-Origin` response headers.
 
 ---
 
-## Complete Backend REST API Reference (39 Endpoints)
+## Complete Backend REST API Reference (46 Endpoints)
 
-All public and role-protected endpoints are accessed through **`http://localhost:8080`**. Internal endpoints (`/api/internal/**`) are used for service-to-service OpenFeign communication.
+All public and role-protected endpoints are accessed through **`http://localhost:8080`**. Internal endpoints (`/api/internal/**`) are used for service-to-service OpenFeign communication on the owning service port with `X-Internal-API-Key`, not through the gateway. The updated API inventory contains 39 user-facing and 7 internal endpoints (46 total).
 
 ### 1. `auth-service` — 9 Endpoints (`A1`–`A9`)
 
@@ -256,7 +286,7 @@ All public and role-protected endpoints are accessed through **`http://localhost
 | **A8** | `GET` | `/api/internal/users/{userId}` | Internal (Feign) | Fetch user summary by ID for booking enrichment. |
 | **A9** | `GET` | `/api/internal/users/count` | Internal (Feign) | Return total registered user count for Admin Dashboard. |
 
-### 2. `venue-service` — 19 Endpoints (`V1`–`V19`)
+### 2. `venue-service` — 24 Endpoints (`V1`–`V24`)
 
 | ID | Method | Endpoint | Access Role | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -279,8 +309,13 @@ All public and role-protected endpoints are accessed through **`http://localhost
 | **V17** | `GET` | `/api/internal/resources/{resourceId}` | Internal (Feign) | Provide resource, parent venue status, and weekly schedule to `booking-service`. |
 | **V18** | `GET` | `/api/internal/venues/manager/{managerId}` | Internal (Feign) | Return owned venue IDs and names for manager authorization checks. |
 | **V19** | `GET` | `/api/internal/venues/stats` | Internal (Feign) | Return `pendingVenues`, `approvedVenues`, and `totalVenues` counts. |
+| **V20** | `GET` | `/api/venues/{venueId}/image` | Public | Read uploaded image of an approved venue. |
+| **V21** | `POST` | `/api/manager/venues/{venueId}/image` | `MANAGER` | Upload or replace owned venue image (multipart `file`). |
+| **V22** | `GET` | `/api/manager/venues/{venueId}/image` | `MANAGER` | Preview owned venue image. |
+| **V23** | `DELETE` | `/api/manager/venues/{venueId}/image` | `MANAGER` | Delete owned uploaded image. |
+| **V24** | `GET` | `/api/admin/venues/{venueId}/image` | `ADMIN` | Preview uploaded image regardless of venue status. |
 
-### 3. `booking-service` — 11 Endpoints (`B1`–`B11`)
+### 3. `booking-service` — 13 Endpoints (`B1`–`B13`)
 
 | ID | Method | Endpoint | Access Role | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -295,42 +330,52 @@ All public and role-protected endpoints are accessed through **`http://localhost
 | **B9** | `GET` | `/api/manager/bookings` | `MANAGER` | View bookings across manager's venues (`?venueId=`, `?status=`, `?date=`). |
 | **B10** | `PATCH` | `/api/manager/bookings/{bookingId}/status` | `MANAGER` | Mark a booking as `COMPLETED`, `NO_SHOW`, or `CANCELLED`. |
 | **B11** | `GET` | `/api/admin/dashboard` | `ADMIN` | Aggregate platform KPIs and recent enriched bookings across all 3 services. |
+| **B12** | `GET` | `/api/internal/bookings/venues/{venueId}/has-active` | Internal (Feign) | Boolean: venue has upcoming or ongoing confirmed bookings. |
+| **B13** | `GET` | `/api/internal/bookings/resources/{resourceId}/has-active` | Internal (Feign) | Boolean: resource has upcoming or ongoing confirmed bookings. |
 
 ---
 
-## Frontend Pages & API Integration Map (17 Pages)
+## Frontend Pages & API Integration Map (18 Pages)
 
-The React 19 + Vite frontend (`http://localhost:5173`) organizes user journeys across **17 pages** protected by role-aware routing:
+The React 19 + Vite frontend (`http://localhost:5173`) organizes user journeys across **18 pages** protected by role-aware routing:
 
 | # | Route Path | Page Name | Role Access | Backend APIs Consumed |
 | :--- | :--- | :--- | :--- | :--- |
-| **1** | `/` | **Home & Featured Arenas** | Public | `V1`, `V2` |
-| **2** | `/venues` | **Browse & Filter Venues** | Public | `V1`, `V2` |
-| **3** | `/venues/:venueId` | **Venue Details & Courts** | Public | `V3`, `V4` |
-| **4** | `/venues/:venueId/resources/:resourceId` | **Slot Availability & Booking Checkout** | Public / `CUSTOMER` | `V3`, `V4`, `B1`, `B5` |
-| **5** | `/login` | **Sign In** | Public | `A2` |
-| **6** | `/register` | **Create Account (`CUSTOMER` / `MANAGER`)** | Public | `A1` |
-| **7** | `/profile` | **My Account Profile** | Authenticated | `A3`, `A5`, `A6` |
-| **8** | `/bookings` | **My Bookings (`ALL` / `UPCOMING` / `PAST` / `CANCELLED`)** | `CUSTOMER` | `B6`, `B8` |
-| **9** | `/bookings/:bookingId` | **Booking Confirmation & Receipt** | `CUSTOMER` | `B7`, `B8` |
-| **10** | `/manager/venues` | **Manager Dashboard & Venue Portfolio** | `MANAGER` | `V6`, `B9` |
-| **11** | `/manager/venues/new` | **Register New Sports Venue** | `MANAGER` | `V1`, `V5` |
-| **12** | `/manager/venues/:venueId/edit` | **Edit Venue & 7-Day Operating Hours** | `MANAGER` | `V1`, `V6`, `V7`, `V8` |
-| **13** | `/manager/venues/:venueId/resources` | **Manage Courts, Pricing & Availability** | `MANAGER` | `V1`, `V9`, `V10`, `V11`, `V12` |
-| **14** | `/manager/venues/:venueId/blocks` | **Maintenance & Schedule Blocking** | `MANAGER` | `V9`, `B2`, `B3`, `B4` |
-| **15** | `/manager/bookings` | **Venue Reservations & Attendance** | `MANAGER` | `V6`, `B9`, `B10`, `B8` |
-| **16** | `/admin/dashboard` | **Platform Admin Control Center** | `ADMIN` | `B11` |
-| **17** | `/admin/venues` & `/admin/users` | **Venue Moderation Queue & User Directory** | `ADMIN` | `V13`, `V14`, `V15`, `V16`, `A7` |
+| **1** | `/` | **Home & Featured Arenas** | Public | V1, V2, V20 |
+| **2** | `/venues` | **Browse & Filter Venues** | Public | V1, V2, V20 |
+| **3** | `/venues/:venueId` | **Venue Details & Courts** | Public | V3, V4, V20 |
+| **4** | `/venues/:venueId/availability` | **Slot Selection** | Public | V3, V4, B1, V20 |
+| **5** | `/login` | **Sign In** | Public | A2 |
+| **6** | `/register` | **Create Account** | Public | A1 |
+| **7** | `/profile` | **My Account Profile** | Authenticated | A3, A5, A6 |
+| **8** | `/bookings/review` | **Booking Review** | CUSTOMER | B5, V20 |
+| **9** | `/bookings/success/:bookingId` | **Booking Confirmation & Receipt** | CUSTOMER | B7, V20 |
+| **10** | `/my-bookings` | **My Bookings** | CUSTOMER | B6, B8 |
+| **11** | `/manager/dashboard` | **Manager Dashboard** | MANAGER | V6, B9 |
+| **12** | `/manager/venues` | **Create & Edit Venues** | MANAGER | V1, V5–V7, V21–V23 |
+| **13** | `/manager/resources` | **Manage Courts & Pricing** | MANAGER | V1, V6, V9–V12 |
+| **14** | `/manager/schedule` | **Operating Hours & Maintenance** | MANAGER | V6, V8, V9, B2–B4 |
+| **15** | `/manager/bookings` | **Reservations & Attendance** | MANAGER | V6, B9, B10 |
+| **16** | `/admin/dashboard` | **Admin Dashboard** | ADMIN | B11 |
+| **17** | `/admin/venues/review` | **Venue Moderation** | ADMIN | V13–V16, V24 |
+| **18** | `/admin/overview` | **Platform Overview & User Directory** | ADMIN | A7, B11 |
 
 ---
 
 ## Local Setup & Installation Guide
 
 ### Prerequisites
-* **Java Development Kit (JDK) 22** (or JDK 17+)
+* **JDK 21 or 22** (Maven targets Java 21)
 * **Maven 3.9+** (or included `./mvnw` wrapper)
 * **MySQL Server 8.0+**
 * **Node.js 20+ & npm** (for the React 19 + Vite frontend)
+
+### Step 0: Clone the repository
+
+```bash
+git clone https://github.com/Anuragmishra12345/Slotify-APP.git
+cd Slotify-APP
+```
 
 ### Step 1: Create Isolated MySQL Databases
 Open MySQL Workbench or your MySQL CLI and execute:
@@ -344,12 +389,51 @@ CREATE DATABASE IF NOT EXISTS slotify_booking_db;
 ### Step 2: Configure Environment Variables
 Each backend service reads database credentials and JWT settings from `application.yml` using Spring Boot environment variable placeholders:
 
+Generate two independent random secrets. Use the same JWT secret and internal key across all three domain services; never expose either to the frontend.
+
+**Windows PowerShell (from the repository root):**
+
+```powershell
+function New-SlotifySecret {
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $bytes = New-Object byte[] 32
+    try { $rng.GetBytes($bytes); [Convert]::ToBase64String($bytes) }
+    finally { $rng.Dispose() }
+}
+$env:DB_USERNAME = 'root'
+$env:DB_PASSWORD = Read-Host 'MySQL password'
+$env:JWT_SECRET = New-SlotifySecret
+$env:INTERNAL_API_KEY = New-SlotifySecret
+$env:ADMIN_EMAIL = Read-Host 'Admin email'
+$env:ADMIN_PASSWORD = Read-Host 'Admin password'
+$env:ADMIN_NAME = 'Platform Admin'
+```
+
+**Linux/macOS (Bash):**
+
 ```bash
 export DB_USERNAME=root
-export DB_PASSWORD=your_mysql_password
-export JWT_SECRET=U2xvdGlmeVN1cGVyU2VjcmV0S2V5Rm9ySldUU2lnbmluZzIwMjZNaWNyb3NlcnZpY2Vz
+read -rsp 'MySQL password: ' DB_PASSWORD; echo; export DB_PASSWORD
+export JWT_SECRET="$(openssl rand -base64 32)"
+export INTERNAL_API_KEY="$(openssl rand -base64 32)"
+read -rp 'Admin email: ' ADMIN_EMAIL; export ADMIN_EMAIL
+read -rsp 'Admin password: ' ADMIN_PASSWORD; echo; export ADMIN_PASSWORD
+export ADMIN_NAME='Platform Admin'
 ```
-*(In IntelliJ IDEA, add `DB_PASSWORD=your_mysql_password` under **Run $\rightarrow$ Edit Configurations $\rightarrow$ Environment variables** for `AuthServiceApplication`, `VenueServiceApplication`, and `BookingServiceApplication`.)*
+
+| Variable | Required by | Purpose |
+| --- | --- | --- |
+| `DB_USERNAME`, `DB_PASSWORD` | Auth, Venue, Booking | MySQL credentials |
+| `JWT_SECRET` | Auth, Venue, Booking | Shared Base64 signing key |
+| `INTERNAL_API_KEY` | Auth, Venue, Booking | Shared internal authentication key |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Auth | Initial administrator credentials |
+| `ADMIN_NAME` | Auth | Optional display name |
+| `BOOKING_SERVICE_URL` | Venue | Optional, defaults to `http://localhost:8083` |
+| `BOOKING_TIMEZONE` | Booking | Optional, defaults to `Asia/Kolkata` |
+| `AUTH_DB_URL`, `VENUE_DB_URL`, `BOOKING_DB_URL` | Corresponding service | Optional JDBC URL overrides |
+| `VITE_API_BASE_URL` | Frontend | Optional gateway URL, defaults to `http://localhost:8080` |
+
+Environment variables are process-scoped. Start all services from processes inheriting these values, or copy the same values into each IntelliJ Run Configuration (Run → Edit Configurations → Environment variables). Do not regenerate keys separately for each service. Gateway needs no database credentials. Keep credentials outside version control.
 
 ### Step 3: Start All 4 Backend Microservices
 Start each Spring Boot service in its own terminal (or via IntelliJ IDEA Run Configurations):
@@ -368,6 +452,8 @@ cd backend/venue-service && ./mvnw spring-boot:run
 cd backend/booking-service && ./mvnw spring-boot:run
 ```
 
+On Windows use `.\mvnw.cmd spring-boot:run` in each service directory. In IntelliJ, select JDK 21 or 22, reload Maven, configure each application and start Auth, Venue, Booking, then Gateway. Wait for all four services to finish startup before using the frontend.
+
 ### Step 4: Start the React 19 + Vite Frontend
 ```bash
 cd frontend
@@ -378,14 +464,14 @@ Open **`http://localhost:5173`** in your browser. All frontend API calls route a
 
 ---
 
-## Default Seeded Data & Test Credentials
+## Default Seeded Data & Admin Access
 
 On first startup, the backend automatically seeds baseline reference data:
 
-* **Default Platform Admin (`AdminSeeder` in `auth-service`):**
-    * **Email:** `admin@slotify.com`
-    * **Password:** `Admin@123`
-    * **Role:** `ADMIN`
+* **Platform Admin (`AdminSeeder` in `auth-service`):**
+    * Email and password are configured using `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+    * Role: `ADMIN`. Public registration cannot create administrators.
+    * Seeding creates the account if absent; changing environment variables does not reset an existing account's password. Use a fresh local database only when data loss is acceptable.
 * **Default Sports Catalog (`SportSeeder` in `venue-service`):**
     * `Badminton`, `Football`, `Tennis`, `Cricket`, `Basketball`, `Swimming`, `Table Tennis`
 
@@ -405,3 +491,87 @@ cd backend/venue-service && ./mvnw test
 # Run AvailabilityService & BookingService unit tests (overlap math, pessimistic booking, 409 conflict, 2h cutoff)
 cd backend/booking-service && ./mvnw test
 ```
+
+For Windows, run `.\mvnw.cmd test` from each service directory. Include Gateway compilation/tests as well. Context tests may require MySQL and the configured environment variables. Existing unit tests may need constructor/mock updates for newly introduced dependencies; passing tests have not been confirmed for the final version.
+
+## How to Use Sports Slotify
+
+### 1. Venue Manager — create a bookable facility
+
+1. Open `http://localhost:5173`, select Register and create a Manager account.
+2. Sign in and open **Manage Venues** from the manager dashboard.
+3. Create a venue with name, city, address, description, sports, rules and default opening/closing times. Optionally add a map link and upload a JPEG, PNG or WebP cover image (up to 5 MB), or supply an external image URL.
+4. Save the venue. It starts as `PENDING`; it will not appear in public search until approved. If image upload fails after saving, retry the image operation on the existing venue.
+5. Open **Resources** (`/manager/resources`), select your venue and add a court, turf, ground or other supported resource. Set sport, type, capacity, hourly price and slot duration. Keep it active for booking.
+6. Open **Schedule** (`/manager/schedule`) to customize weekly hours and closed days. Add maintenance blocks for future intervals when needed; conflicting confirmed bookings prevent blocking.
+7. Wait for admin approval. If rejected, read the reason, edit the venue and save to resubmit it.
+8. Use **Bookings** (`/manager/bookings`) to inspect reservations by venue, date and status. Cancel before the start or mark completed/no-show after the end. Use the dashboard to monitor activity.
+
+### 2. Platform Admin — approve and monitor venues
+
+1. Sign out of the manager account (or use a separate browser profile). Sign in using the configured seeded admin email and password.
+2. Open **Venue Review** (`/admin/venues/review`), filter pending venues and inspect their details and uploaded cover images.
+3. Approve a valid venue to make it public. Reject incomplete submissions with a reason. Suspend a venue when appropriate; existing upcoming/ongoing confirmed bookings must first be resolved under the current policy.
+4. Open **Admin Dashboard** (`/admin/dashboard`) to inspect platform metrics and recent bookings, and **Overview** (`/admin/overview`) to inspect the user directory and available filters.
+
+### 3. Customer — discover, book and manage reservations
+
+1. Register a Customer account and sign in (public browsing is also available without signing in).
+2. Search for the approved venue by city, sport or keyword. Open its details and select an active resource.
+3. Choose a future date and an available slot. Past, booked and maintenance-blocked slots cannot be reserved.
+4. Proceed to booking review, verify the resource, date, time and price, and confirm. The server validates availability again and calculates the final amount.
+5. View the confirmation and booking reference (`SLT-...`). Open **My Bookings** (`/my-bookings`) to view upcoming, past or cancelled reservations and receipts.
+6. Cancel a confirmed reservation before its start and at least two hours in advance (default policy). Update your name/phone under Profile and sign out when finished.
+
+The booking amount is calculated by the application; no payment gateway or online payment collection is documented.
+
+### Example end-to-end demonstration
+
+Create a badminton venue in Bhopal as a manager, set hours to 06:00–22:00, add an active court at ₹600/hour with 60-minute slots, and upload a cover image. Approve the venue as admin. As a customer, choose an available future one-hour slot and confirm the ₹600 booking. Verify the same slot is unavailable to another customer, the manager can see the reservation, and the admin dashboard reflects the booking. Attempt to deactivate the court while the reservation is active; expect a conflict. Cancel before the cutoff and check availability again.
+
+## Verification and Troubleshooting
+
+### Build and acceptance checklist
+
+From each backend service directory run `./mvnw clean test` (Windows: `.\mvnw.cmd clean test`). From `frontend` run `npm install` and `npm run build`. Use `npm run dev` for the normal local UI.
+
+| Test | Expected result |
+| --- | --- |
+| Customer, manager and admin login | Correct role access and dashboard |
+| Unauthorized role or other manager's venue | Access denied |
+| Internal request without correct key | Rejected; gateway does not expose internal routes |
+| Pending venue public search / image | Not publicly available |
+| Upload, replace, restart and delete image | Image persists in MySQL; replacement retains one row; delete removes uploaded image |
+| Invalid/oversized upload | Rejected; maximum 5 MB |
+| Two simultaneous bookings for same resource and interval | One succeeds, other conflicts |
+| Adjacent non-overlapping slots | Both can succeed |
+| Booking versus overlapping maintenance block | Only one succeeds |
+| Cancellation at cutoff / after cutoff | Allowed at exact cutoff; rejected after it |
+| Complete/no-show before end | Rejected |
+| Incompatible change with confirmed future booking | `409 Conflict` |
+| Booking Service unavailable during protected change | `503 Service Unavailable` |
+| Frontend production build and mobile layout | Build succeeds and role workflows remain usable |
+
+These are expected acceptance criteria, not recorded test results. Run concurrency checks against real MySQL with independent requests, not only mocks.
+
+### Common issues
+
+| Issue | What to check |
+| --- | --- |
+| Database connection failed | MySQL running, database names, JDBC URL and credentials |
+| JWT rejected | Same Base64 JWT secret in all three services; sign in again after rotation |
+| Internal calls fail | Same internal API key, correct Feign URL, service running |
+| Venue not visible | Admin approval, active resources and applicable search filters |
+| Image upload fails | MIME/signature, 5 MB limit, multipart `file`, MySQL `max_allowed_packet` large enough |
+| Browser network/CORS error | Gateway on 8080, frontend on 5173, gateway CORS configuration |
+| Port already in use | Stop conflicting process or coordinate port/URL configuration |
+| Booking timed out | Check My Bookings before retrying to avoid ambiguous duplicate attempts |
+| Admin cannot sign in | Check seeded account and Auth Service logs; environment changes do not reset existing passwords |
+
+## Deployment and Security Notes
+
+* Keep the gateway as the public API entry point; restrict direct access to domain service ports and databases. Use HTTPS and private service networking in deployed environments.
+* Configure the frontend gateway URL at build time and configure gateway CORS for the deployed frontend origin. Serve the Vite `dist/` directory with SPA fallback routing.
+* Use strong independent secrets, least-privilege database accounts, backups and controlled schema migrations for production. Never commit real credentials, `.env` files containing secrets, IDE workspace settings, database dumps, `node_modules` or build outputs. Rotate any previously exposed credentials.
+* The current architecture uses shared internal authentication and browser JWT storage; production hardening may require stronger service identity and token/session controls. Cross-service validation is not a distributed transaction.
+* Before publishing, verify the final code, build results, endpoint inventory and all role workflows. This README is a local setup and usage guide, not a claim of production readiness.

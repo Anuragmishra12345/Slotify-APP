@@ -7,15 +7,7 @@ import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import StatusBadge from '../../components/common/StatusBadge';
 
-function formatDateTime(isoString) {
-  if (!isoString) return '—';
-  const d = new Date(isoString);
-  if (Number.isNaN(d.getTime())) return isoString;
-  return d.toLocaleString([], {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
-}
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function BookingSuccessPage() {
   const { bookingId } = useParams();
@@ -27,14 +19,17 @@ export default function BookingSuccessPage() {
   // B7: Fetch confirmed booking details so page refreshes work cleanly
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
+    setError('');
+    setBooking(prev => String(prev?.id || prev?.bookingId) === String(bookingId) ? prev : null);
     bookingApi
-      .getBookingById(bookingId)
+      .getBookingById(bookingId, { signal: controller.signal })
       .then((res) => {
         if (active) setBooking(res.data);
       })
       .catch((err) => {
-        if (active && !booking) {
+        if (active) {
           setError(getApiErrorMessage(err, 'Unable to load booking receipt.'));
         }
       })
@@ -44,6 +39,7 @@ export default function BookingSuccessPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, [bookingId]);
 
@@ -56,7 +52,8 @@ export default function BookingSuccessPage() {
       <div className="container" style={{ maxWidth: 640 }}>
         <ErrorAlert message={error} />
 
-        {booking && (
+        {!loading && !booking && <Link to="/my-bookings" className="btn btn-secondary">View My Bookings</Link>}
+        {booking && String(booking.id || booking.bookingId) === String(bookingId) && (
           <div className="card">
             <div
               className="card-body"
@@ -77,9 +74,9 @@ export default function BookingSuccessPage() {
               >
                 <CheckCircle2 size={30} />
               </div>
-              <h1 style={{ fontSize: '1.65rem', marginBottom: 6 }}>Booking Confirmed!</h1>
+              <h1 style={{ fontSize: '1.65rem', marginBottom: 6 }}>{booking.status === 'CONFIRMED' ? 'Booking Confirmed!' : 'Booking Receipt'}</h1>
               <p style={{ margin: '0 0 14px', fontSize: '0.94rem' }}>
-                Your slot is reserved. Show your booking reference at the venue desk.
+                {booking.status === 'CONFIRMED' ? 'Your slot is reserved. Show your booking reference at the venue desk.' : 'View your booking details and current status below.'}
               </p>
 
               <div

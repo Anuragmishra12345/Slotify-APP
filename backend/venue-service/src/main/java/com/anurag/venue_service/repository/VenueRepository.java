@@ -5,11 +5,19 @@ import com.anurag.venue_service.entity.VenueStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 
 import java.util.List;
 import java.util.Optional;
 
 public interface VenueRepository extends JpaRepository<Venue, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT v FROM Venue v WHERE v.id = :venueId")
+    Optional<Venue> findByIdForUpdate(
+            @Param("venueId") Long venueId
+    );
 
     @Query("""
             SELECT DISTINCT v FROM Venue v

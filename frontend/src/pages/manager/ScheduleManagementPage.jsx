@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { formatDateTime, parseBookingTime } from '../../utils/dateTime';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, Plus, Save, Trash2 } from 'lucide-react';
 import venueApi from '../../api/venueApi';
 import bookingApi from '../../api/bookingApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
@@ -22,14 +23,6 @@ function buildDefaultHours(existing = []) {
   });
 }
 
-function formatDateTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
-
 export default function ScheduleManagementPage() {
   const [venues, setVenues] = useState([]);
   const [selectedVenueId, setSelectedVenueId] = useState('');
@@ -41,6 +34,9 @@ export default function ScheduleManagementPage() {
   const [loadingVenueData, setLoadingVenueData] = useState(false);
   const [savingHours, setSavingHours] = useState(false);
   const [creatingBlock, setCreatingBlock] = useState(false);
+  const [deletingBlock, setDeletingBlock] = useState(false);
+  const [scheduleReady, setScheduleReady] = useState(false);
+  const busy = savingHours || creatingBlock || deletingBlock;
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -53,43 +49,59 @@ export default function ScheduleManagementPage() {
 
   // V6: Load manager venues
   useEffect(() => {
+    const controller = new AbortController();
     setLoadingInit(true);
     venueApi
-      .getManagerVenues()
+      .getManagerVenues({ signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
         const list = Array.isArray(res.data) ? res.data : [];
         setVenues(list);
         if (list.length > 0) {
           setSelectedVenueId(String(list[0].id));
         }
       })
-      .catch((err) => setError(getApiErrorMessage(err, 'Failed to load venues.')))
-      .finally(() => setLoadingInit(false));
+      .catch((err) => !controller.signal.aborted && !isRequestCancelled(err) && setError(getApiErrorMessage(err, 'Failed to load venues.')))
+      .finally(() => { if (!controller.signal.aborted) setLoadingInit(false); });
+    return () => controller.abort();
   }, []);
+
+  const listController = useRef(null);
+  const mutationLock = useRef(false);
+  useEffect(() => () => listController.current?.abort(), []);
 
   // V9 & B3: Load resources, operating hours, and blocked periods for selected venue
   const loadVenueScheduleData = useCallback(
     (venueId, venueObj) => {
       if (!venueId) return;
+      listController.current?.abort();
+      const controller = new AbortController();
+      listController.current = controller;
+      setResources([]);
+      setBlockedPeriods([]);
+      setBlockForm({ resourceId: '', startAt: '', endAt: '', reason: '' });
+      setScheduleReady(false);
       setLoadingVenueData(true);
       setError('');
 
       setHours(buildDefaultHours(venueObj?.operatingHours || []));
 
       Promise.all([
-        venueApi.getManagerVenueResources(venueId),
-        bookingApi.getVenueBlockedPeriods(venueId),
+        venueApi.getManagerVenueResources(venueId, { signal: controller.signal }),
+        bookingApi.getVenueBlockedPeriods(venueId, { signal: controller.signal }),
       ])
         .then(([resList, blocksRes]) => {
+          if (controller.signal.aborted) return;
           const rList = Array.isArray(resList.data) ? resList.data : [];
           setResources(rList);
+          setScheduleReady(true);
           setBlockedPeriods(Array.isArray(blocksRes.data) ? blocksRes.data : []);
           if (rList.length > 0) {
             setBlockForm((prev) => ({ ...prev, resourceId: String(rList[0].id) }));
           }
         })
-        .catch((err) => setError(getApiErrorMessage(err, 'Failed to load schedule data.')))
-        .finally(() => setLoadingVenueData(false));
+        .catch((err) => !controller.signal.aborted && !isRequestCancelled(err) && setError(getApiErrorMessage(err, 'Failed to load schedule data.')))
+        .finally(() => { if (!controller.signal.aborted) setLoadingVenueData(false); });
     },
     []
   );
@@ -98,7 +110,7 @@ export default function ScheduleManagementPage() {
     if (!selectedVenueId) return;
     const venueObj = venues.find((v) => String(v.id) === String(selectedVenueId));
     loadVenueScheduleData(selectedVenueId, venueObj);
-  }, [selectedVenueId, venues, loadVenueScheduleData]);
+  }, [selectedVenueId, loadVenueScheduleData]);
 
   const handleHourChange = (dayIndex, field, value) => {
     setHours((prev) =>
@@ -109,17 +121,25 @@ export default function ScheduleManagementPage() {
   // V8: Save 7-day operating hours
   const handleSaveHours = async (e) => {
     e.preventDefault();
+    if (mutationLock.current || !scheduleReady || loadingVenueData) return;
     setError('');
     setSuccess('');
+    if (hours.some(h => !h.closed && (!h.openTime || !h.closeTime || h.openTime >= h.closeTime))) {
+      setError('Each open day must have a closing time later than its opening time.');
+      return;
+    }
+    mutationLock.current = true;
     setSavingHours(true);
 
     try {
       const res = await venueApi.updateOperatingHours(selectedVenueId, hours);
       setHours(buildDefaultHours(res.data));
+      setVenues(prev => prev.map(v => String(v.id) === String(selectedVenueId) ? { ...v, operatingHours: res.data } : v));
       setSuccess('7-day operating schedule saved.');
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to save operating hours.'));
     } finally {
+      mutationLock.current = false;
       setSavingHours(false);
     }
   };
@@ -127,6 +147,7 @@ export default function ScheduleManagementPage() {
   // B2: Create blocked period
   const handleCreateBlock = async (e) => {
     e.preventDefault();
+    if (mutationLock.current || !scheduleReady || loadingVenueData) return;
     setError('');
     setSuccess('');
 
@@ -135,6 +156,14 @@ export default function ScheduleManagementPage() {
       return;
     }
 
+    const start = parseBookingTime(blockForm.startAt);
+    const end = parseBookingTime(blockForm.endAt);
+    if (!resources.some(r => String(r.id) === String(blockForm.resourceId)) ||
+        !Number.isFinite(start) || !Number.isFinite(end) || start <= Date.now() || end <= start) {
+      setError('Select a valid resource and a future time window in IST.');
+      return;
+    }
+    mutationLock.current = true;
     setCreatingBlock(true);
     try {
       await bookingApi.createBlockedPeriod(blockForm.resourceId, {
@@ -151,12 +180,16 @@ export default function ScheduleManagementPage() {
         getApiErrorMessage(err, 'Could not create block (may overlap an existing CONFIRMED booking).')
       );
     } finally {
+      mutationLock.current = false;
       setCreatingBlock(false);
     }
   };
 
   // B4: Delete blocked period
   const handleDeleteBlock = async (id) => {
+    if (mutationLock.current || !scheduleReady) return;
+    mutationLock.current = true;
+    setDeletingBlock(true);
     setError('');
     setSuccess('');
     try {
@@ -165,6 +198,9 @@ export default function ScheduleManagementPage() {
       setSuccess('Maintenance block removed.');
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to remove maintenance block.'));
+    } finally {
+      mutationLock.current = false;
+      setDeletingBlock(false);
     }
   };
 
@@ -195,6 +231,7 @@ export default function ScheduleManagementPage() {
                 id="sched-venue-select"
                 className="form-control"
                 style={{ maxWidth: 340 }}
+                disabled={busy}
                 value={selectedVenueId}
                 onChange={(e) => setSelectedVenueId(e.target.value)}
               >
@@ -236,14 +273,14 @@ export default function ScheduleManagementPage() {
                         <input
                           type="time"
                           className="form-control"
-                          disabled={h.closed}
+                          disabled={h.closed || busy || !scheduleReady}
                           value={h.openTime}
                           onChange={(e) => handleHourChange(idx, 'openTime', e.target.value)}
                         />
                         <input
                           type="time"
                           className="form-control"
-                          disabled={h.closed}
+                          disabled={h.closed || busy || !scheduleReady}
                           value={h.closeTime}
                           onChange={(e) => handleHourChange(idx, 'closeTime', e.target.value)}
                         />
@@ -258,6 +295,7 @@ export default function ScheduleManagementPage() {
                         >
                           <input
                             type="checkbox"
+                            disabled={busy || !scheduleReady}
                             checked={h.closed}
                             onChange={(e) => handleHourChange(idx, 'closed', e.target.checked)}
                           />
@@ -268,7 +306,7 @@ export default function ScheduleManagementPage() {
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
-                    <button type="submit" className="btn btn-primary" disabled={savingHours}>
+                    <button type="submit" className="btn btn-primary" disabled={busy || !scheduleReady}>
                       <Save size={16} /> {savingHours ? 'Saving...' : 'Save Weekly Hours'}
                     </button>
                   </div>
@@ -292,7 +330,8 @@ export default function ScheduleManagementPage() {
                           <label className="form-label">Court / Resource</label>
                           <select
                             className="form-control"
-                            value={blockForm.resourceId}
+                            disabled={busy || !scheduleReady}
+                              value={blockForm.resourceId}
                             onChange={(e) =>
                               setBlockForm({ ...blockForm, resourceId: e.target.value })
                             }
@@ -307,10 +346,11 @@ export default function ScheduleManagementPage() {
 
                         <div className="grid grid-2">
                           <div className="form-group">
-                            <label className="form-label">Start Date &amp; Time</label>
+                            <label className="form-label">Start Date &amp; Time (IST)</label>
                             <input
                               type="datetime-local"
                               className="form-control"
+                              disabled={busy || !scheduleReady}
                               value={blockForm.startAt}
                               onChange={(e) =>
                                 setBlockForm({ ...blockForm, startAt: e.target.value })
@@ -319,10 +359,11 @@ export default function ScheduleManagementPage() {
                             />
                           </div>
                           <div className="form-group">
-                            <label className="form-label">End Date &amp; Time</label>
+                            <label className="form-label">End Date &amp; Time (IST)</label>
                             <input
                               type="datetime-local"
                               className="form-control"
+                              disabled={busy || !scheduleReady}
                               value={blockForm.endAt}
                               onChange={(e) =>
                                 setBlockForm({ ...blockForm, endAt: e.target.value })
@@ -338,13 +379,14 @@ export default function ScheduleManagementPage() {
                             type="text"
                             className="form-control"
                             placeholder="e.g. Floor resurfacing, private tournament"
-                            value={blockForm.reason}
+                            disabled={busy || !scheduleReady}
+                              value={blockForm.reason}
                             onChange={(e) => setBlockForm({ ...blockForm, reason: e.target.value })}
                             required
                           />
                         </div>
 
-                        <button type="submit" className="btn btn-primary" disabled={creatingBlock}>
+                        <button type="submit" className="btn btn-primary" disabled={busy || !scheduleReady}>
                           <Plus size={16} /> {creatingBlock ? 'Blocking...' : 'Add Block'}
                         </button>
                       </>
@@ -390,6 +432,7 @@ export default function ScheduleManagementPage() {
                             <button
                               type="button"
                               className="btn btn-danger-outline btn-sm"
+                              disabled={busy || !scheduleReady}
                               onClick={() => handleDeleteBlock(bp.id)}
                               title="Remove block"
                             >

@@ -1,22 +1,15 @@
+import { formatDateTime, parseBookingTime, getTodayIsoDate } from '../../utils/dateTime';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Building2, CalendarCheck, CalendarClock, Layers, Plus } from 'lucide-react';
 import venueApi from '../../api/venueApi';
 import bookingApi from '../../api/bookingApi';
-import { getApiErrorMessage } from '../../api/axiosClient';
+import { getApiErrorMessage, isRequestCancelled } from '../../api/axiosClient';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import ErrorAlert from '../../components/common/ErrorAlert';
 import EmptyState from '../../components/common/EmptyState';
 import StatusBadge from '../../components/common/StatusBadge';
-
-function formatDateTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
 
 export default function ManagerDashboardPage() {
   const [venues, setVenues] = useState([]);
@@ -26,17 +19,18 @@ export default function ManagerDashboardPage() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
 
-    Promise.all([venueApi.getManagerVenues(), bookingApi.getManagerBookings()])
+    Promise.all([venueApi.getManagerVenues({ signal: controller.signal }), bookingApi.getManagerBookings({}, { signal: controller.signal })])
       .then(([venuesRes, bookingsRes]) => {
         if (!active) return;
         setVenues(Array.isArray(venuesRes.data) ? venuesRes.data : []);
         setBookings(Array.isArray(bookingsRes.data) ? bookingsRes.data : []);
       })
       .catch((err) => {
-        if (active) setError(getApiErrorMessage(err, 'Failed to load manager dashboard.'));
+        if (active && !isRequestCancelled(err)) setError(getApiErrorMessage(err, 'Failed to load manager dashboard.'));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -44,17 +38,22 @@ export default function ManagerDashboardPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const now = new Date();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const todayIso = getTodayIsoDate(now);
 
   const todaysBookings = bookings.filter(
-    (b) => b.startAt?.slice(0, 10) === todayIso && b.status !== 'CANCELLED'
+    (b) => Number.isFinite(parseBookingTime(b.startAt)) && getTodayIsoDate(parseBookingTime(b.startAt)) === todayIso && b.status !== 'CANCELLED'
   );
   const upcomingBookings = bookings.filter(
-    (b) => b.status === 'CONFIRMED' && new Date(b.startAt) >= now
+    (b) => b.status === 'CONFIRMED' && parseBookingTime(b.startAt) > now
   );
   const totalResources = venues.reduce(
     (sum, v) => sum + (v.resourceCount ?? v.resources?.length ?? 0),

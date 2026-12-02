@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { Clock, MapPin, ArrowRight, ImageOff } from 'lucide-react';
+import { Clock, MapPin, ArrowRight } from 'lucide-react';
+import VenueImage from './VenueImage';
 import StatusBadge from './StatusBadge';
 
 export default function VenueCard({ venue }) {
@@ -9,14 +10,7 @@ export default function VenueCard({ venue }) {
   return (
     <article className="card venue-card">
       <div className="venue-card-img-wrap">
-        {venue?.imageUrl ? (
-          <img src={venue.imageUrl} alt={venue.name} className="venue-card-img" />
-        ) : (
-          <div className="venue-card-img-placeholder">
-            <ImageOff size={24} />
-            <span>Sports Arena</span>
-          </div>
-        )}
+        <VenueImage venueId={venue.id} imageUrl={venue.imageUrl} alt={venue.name} style={{ height: '100%', width: '100%' }} />
         {venue?.status && (
           <div style={{ position: 'absolute', top: 10, right: 10 }}>
             <StatusBadge status={venue.status} />

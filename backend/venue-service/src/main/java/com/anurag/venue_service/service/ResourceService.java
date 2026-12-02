@@ -16,9 +16,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import java.util.Objects;
 import java.util.Comparator;
 import java.util.List;
+
 
 @Service
 @RequiredArgsConstructor
@@ -28,6 +29,7 @@ public class ResourceService {
     private final VenueRepository venueRepository;
     private final SportRepository sportRepository;
     private final VenueService venueService;
+    private final BookingValidationService bookingValidationService;
 
     @Transactional(readOnly = true)
     public List<ResourceResponse> getPublicResourcesByVenue(Long venueId) {
@@ -70,38 +72,105 @@ public class ResourceService {
     }
 
     @Transactional
-    public ResourceResponse updateResource(Long managerId, Long resourceId, ResourceRequest request) {
+    public ResourceResponse updateResource(
+            Long managerId,
+            Long resourceId,
+            ResourceRequest request) {
+
         Resource resource = getOwnedResource(managerId, resourceId);
+
         Sport sport = sportRepository.findById(request.getSportId())
-                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "Invalid sport ID"));
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "Invalid sport ID"
+                ));
+
+        boolean sportChanged = !Objects.equals(
+                resource.getSport().getId(),
+                request.getSportId()
+        );
+
+        boolean resourceTypeChanged = !Objects.equals(
+                resource.getResourceType(),
+                request.getResourceType()
+        );
+
+        boolean capacityChanged = !Objects.equals(
+                resource.getCapacity(),
+                request.getCapacity()
+        );
+
+        boolean slotDurationChanged =
+                request.getSlotDurationMinutes() != null
+                        && !Objects.equals(
+                        resource.getSlotDurationMinutes(),
+                        request.getSlotDurationMinutes()
+                );
+
+        // Protect upcoming and ongoing confirmed bookings.
+        if (sportChanged
+                || resourceTypeChanged
+                || capacityChanged
+                || slotDurationChanged) {
+
+            bookingValidationService
+                    .ensureNoActiveResourceBookings(resourceId);
+        }
 
         resource.setSport(sport);
         resource.setName(request.getName().trim());
         resource.setResourceType(request.getResourceType());
         resource.setCapacity(request.getCapacity());
         resource.setHourlyPrice(request.getHourlyPrice());
+
         if (request.getSlotDurationMinutes() != null) {
-            resource.setSlotDurationMinutes(request.getSlotDurationMinutes());
+            resource.setSlotDurationMinutes(
+                    request.getSlotDurationMinutes()
+            );
         }
 
-        return ResourceResponse.fromEntity(resourceRepository.save(resource));
+        return ResourceResponse.fromEntity(
+                resourceRepository.save(resource)
+        );
     }
 
     @Transactional
-    public ResourceResponse toggleResourceActive(Long managerId, Long resourceId) {
+    public ResourceResponse toggleResourceActive(
+            Long managerId,
+            Long resourceId) {
+
         Resource resource = getOwnedResource(managerId, resourceId);
+
+        // Validate only when deactivating a resource.
+        if (resource.isActive()) {
+
+            bookingValidationService
+                    .ensureNoActiveResourceBookings(resourceId);
+        }
+
         resource.setActive(!resource.isActive());
-        return ResourceResponse.fromEntity(resourceRepository.save(resource));
+
+        return ResourceResponse.fromEntity(
+                resourceRepository.save(resource)
+        );
     }
 
     @Transactional(readOnly = true)
     public InternalResourceDetailsDto getInternalResourceDetails(Long resourceId) {
+
         Resource resource = resourceRepository.findById(resourceId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Resource not found"));
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "Resource not found"
+                ));
+
         Venue venue = resource.getVenue();
 
-        List<OperatingHourDto> hours = venue.getOperatingHours().stream()
-                .sorted(Comparator.comparing(h -> h.getDayOfWeek().getValue()))
+        List<OperatingHourDto> hours = venue.getOperatingHours()
+                .stream()
+                .sorted(Comparator.comparing(
+                        h -> h.getDayOfWeek().getValue()
+                ))
                 .map(OperatingHourDto::fromEntity)
                 .toList();
 

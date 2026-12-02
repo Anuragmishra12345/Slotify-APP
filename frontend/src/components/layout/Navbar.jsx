@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { CalendarCheck, LogOut, Menu, User, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -8,10 +8,36 @@ export default function Navbar() {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  const location = useLocation();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutRef = useRef(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => { setMobileOpen(false); }, [location.key]);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const close = (event) => {
+      if (event.key === 'Escape') {
+        setMobileOpen(false);
+        menuRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [mobileOpen]);
+
   const handleLogout = async () => {
-    await logout();
-    setMobileOpen(false);
-    navigate('/login');
+    if (logoutRef.current) return;
+    logoutRef.current = true;
+    setLoggingOut(true);
+    try {
+      await logout();
+      setMobileOpen(false);
+      navigate('/login', { replace: true });
+    } finally {
+      logoutRef.current = false;
+      setLoggingOut(false);
+    }
   };
 
   const role = user?.role;
@@ -99,11 +125,11 @@ export default function Navbar() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={handleLogout}
+                onClick={handleLogout} disabled={loggingOut}
                 title="Sign out"
               >
                 <LogOut size={15} />
-                Logout
+                {loggingOut ? 'Signing out...' : 'Logout'}
               </button>
             </>
           )}
@@ -112,6 +138,9 @@ export default function Navbar() {
         <button
           type="button"
           className="mobile-menu-btn"
+          ref={menuRef}
+          aria-expanded={mobileOpen}
+          aria-controls="mobile-navigation"
           onClick={() => setMobileOpen((prev) => !prev)}
           aria-label="Toggle navigation menu"
         >
@@ -120,7 +149,7 @@ export default function Navbar() {
       </div>
 
       {mobileOpen && (
-        <div
+        <div id="mobile-navigation" className="mobile-navigation"
           style={{
             background: 'var(--bg-surface)',
             borderBottom: '1px solid var(--border-color)',
@@ -184,8 +213,8 @@ export default function Navbar() {
               >
                 <User size={15} /> {user?.name} ({role})
               </Link>
-              <button type="button" className="btn btn-danger-outline btn-sm" onClick={handleLogout}>
-                Logout
+              <button type="button" className="btn btn-danger-outline btn-sm" onClick={handleLogout} disabled={loggingOut}>
+                {loggingOut ? 'Signing out...' : 'Logout'}
               </button>
             </div>
           )}

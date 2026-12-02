@@ -10,6 +10,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import com.anurag.venue_service.entity.VenueImage;
+import com.anurag.venue_service.service.ImageUploadService;
+import org.springframework.http.MediaType;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.CacheControl;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -21,6 +27,8 @@ public class ManagerVenueController {
     private final VenueService venueService;
     private final ResourceService resourceService;
 
+    private final ImageUploadService imageUploadService;
+
     // V5: Create venue (PENDING)
     @PostMapping("/venues")
     public ResponseEntity<VenueResponse> createVenue(
@@ -28,6 +36,66 @@ public class ManagerVenueController {
             @Valid @RequestBody VenueRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(venueService.createVenue(currentUser.id(), request));
+    }
+
+    // Upload or replace venue image
+
+    @PostMapping(
+            value = "/venues/{venueId}/image",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE
+    )
+    public ResponseEntity<ImageUploadResponse> uploadVenueImage(
+            @AuthenticationPrincipal AuthenticatedUser currentUser,
+            @PathVariable Long venueId,
+            @RequestParam("file") MultipartFile file) {
+
+        return ResponseEntity.ok(
+                imageUploadService.uploadImage(
+                        currentUser.id(),
+                        venueId,
+                        file
+                )
+        );
+    }
+
+    // Preview uploaded image, including pending venues
+
+    @GetMapping("/venues/{venueId}/image")
+    public ResponseEntity<byte[]> getManagerVenueImage(
+            @AuthenticationPrincipal AuthenticatedUser currentUser,
+            @PathVariable Long venueId) {
+
+        VenueImage image = imageUploadService.getManagerImage(
+                currentUser.id(),
+                venueId
+        );
+
+        return ResponseEntity.ok()
+                .contentType(
+                        MediaType.parseMediaType(
+                                image.getContentType()
+                        )
+                )
+                .contentLength(image.getFileSize())
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .body(image.getImageData());
+    }
+
+    // Delete uploaded venue image
+
+    @DeleteMapping("/venues/{venueId}/image")
+    public ResponseEntity<Void> deleteVenueImage(
+            @AuthenticationPrincipal AuthenticatedUser currentUser,
+            @PathVariable Long venueId) {
+
+        imageUploadService.deleteImage(
+                currentUser.id(),
+                venueId
+        );
+
+        return ResponseEntity.noContent().build();
     }
 
     // V6: List own venues

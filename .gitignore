@@ -23,3 +23,16 @@ application-local.properties
 *.log
 .DS_Store
 Thumbs.db
+
+# Frontend dependencies
+node_modules/
+
+# Frontend build outputs
+dist/
+build/
+
+# Environment template
+!.env.example
+
+# Local uploaded images
+uploads/
