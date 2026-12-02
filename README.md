@@ -1,10 +1,10 @@
-# Sports Slotify (`Slotify-APP`)
+# Sports Slotify — Complete Technical and User Documentation
 
 **Sports Slotify** is a full-stack, microservices-based sports venue discovery and real-time court/ground slot booking platform built with **Java 21 (JDK 22 also usable), Spring Boot, Spring Cloud Gateway, OpenFeign, Spring Security (JWT), MySQL 8**, and **React 19 + Vite**.
 
 It enables **Customers** to discover approved sports arenas, inspect real-time date-wise slot availability, and book courts/grounds without double-booking conflicts; **Venue Managers** to register facilities, configure 7-day operating schedules, manage courts/turfs and pricing, block maintenance windows, and track reservations; and **Platform Admins** to moderate venue listings, inspect user directories, and monitor cross-service platform metrics.
 
-> **Documentation status:** This README describes the intended updated implementation, including the recent image and booking-consistency changes. The previous project archive was checked for existing routes and build configuration; the final locally updated application has not yet been compiled or integration-tested.
+> **Source and verification:** Based on Slotify-APP(2).zip and the updated README. The admin image API correction supplied after that archive is documented separately. Source inspection is not a successful build or test run. The archive contains a stale venue test constructor; see the testing chapter.
 
 ---
 
@@ -575,3 +575,192 @@ These are expected acceptance criteria, not recorded test results. Run concurren
 * Use strong independent secrets, least-privilege database accounts, backups and controlled schema migrations for production. Never commit real credentials, `.env` files containing secrets, IDE workspace settings, database dumps, `node_modules` or build outputs. Rotate any previously exposed credentials.
 * The current architecture uses shared internal authentication and browser JWT storage; production hardening may require stronger service identity and token/session controls. Cross-service validation is not a distributed transaction.
 * Before publishing, verify the final code, build results, endpoint inventory and all role workflows. This README is a local setup and usage guide, not a claim of production readiness.
+
+
+## Project purpose and development journey
+
+Sports Slotify addresses the difficulty of finding sports facilities and coordinating reservations without conflicting bookings. Its scope is discovery, venue administration, scheduling and reservation management; it does not implement payment processing. The amount on a receipt is the calculated booking fee, not proof of payment.
+
+The implementation evolved from the core registration, venue and booking workflows to independent services, JWT role checks, internal API authentication, deterministic time handling, resource-level database locks, booking lifecycle validation, cross-service configuration checks, MySQL cover-image storage and frontend reliability improvements. This is a description of the development stages, not a claim that each stage has passed integration testing.
+
+## Database design and entity relationships
+
+| Database | Table | Purpose and important fields |
+|---|---|---|
+| Auth | users | ID, name, unique email, phone, password hash, role, active flag, creation time |
+| Venue | sports | Sport ID, name, icon |
+| Venue | venues | Manager ID, name, address, city, description, map/image URLs, rules, status, rejection reason, default hours |
+| Venue | venue_sports | Many-to-many association between venues and sports |
+| Venue | operating_hours | Venue ID, day of week, opening/closing times, closed flag; one row per venue/day |
+| Venue | resources | Venue and sport IDs, name, type, capacity, hourly price, duration, active flag |
+| Venue | venue_images | Unique venue ID, filename, MIME type, byte size, LONGBLOB bytes, upload timestamp |
+| Booking | bookings | Customer, venue and resource IDs, reference, names, start/end, amount, status, creation time |
+| Booking | blocked_periods | Resource/venue IDs, resource name, start/end, reason |
+| Booking | resource_locks | Resource ID primary key, last update timestamp; coordination row |
+
+```mermaid
+erDiagram
+    VENUES ||--o{ OPERATING_HOURS : schedules
+    VENUES ||--o{ RESOURCES : contains
+    SPORTS ||--o{ RESOURCES : categorizes
+    VENUES ||--o{ VENUE_SPORTS : supports
+    SPORTS ||--o{ VENUE_SPORTS : maps
+    VENUES ||--o| VENUE_IMAGES : cover
+```
+
+User IDs in venue and booking records and resource IDs in booking records are logical cross-service references, not cross-database foreign keys. Booking snapshots preserve historical names and amounts. The service owning a database is responsible for its writes.
+
+## Detailed implementation walkthrough
+
+### Backend layers
+
+Controllers translate HTTP requests into service calls; DTOs define request and response contracts; services enforce business rules and transactions; repositories perform JPA queries and locking; entities map database rows; security filters authenticate requests; exception handlers translate domain exceptions into HTTP responses. Lombok generates boilerplate including required-argument constructors. Feign clients communicate across service boundaries rather than reading another service's database.
+
+### Authentication and authorization
+
+Registration validates input, rejects duplicate emails and public ADMIN registration, hashes the password with BCrypt and returns a signed JWT and user DTO. Login verifies the stored hash and account state. Downstream services validate the shared JWT signature and role. Ownership checks additionally restrict managers to their own venues and customers to their own bookings. Logout clears client state; stateless logout does not revoke an already issued token. Internal endpoints require the separate X-Internal-API-Key credential and are not intended to be routed publicly. Keep both credentials server-side, use TLS in deployment and rotate leaked secrets.
+
+### Availability and booking algorithm
+
+1. Fetch resource, parent venue and weekly hours through Feign. Require an approved venue and active resource.
+2. Select the requested day's hours, falling back to defaults where appropriate. A closed day produces no bookable slots.
+3. Advance a LocalDateTime cursor by the resource duration while the slot end is within closing time. Evaluate past time, maintenance and confirmed bookings.
+4. On booking submission, validate same-day interval, minute precision, positive duration, alignment to opening time and future start. Do not trust client price.
+5. Within a READ_COMMITTED transaction initialize the resource lock row with an upsert, then acquire its pessimistic write lock. Recheck time and overlapping confirmed bookings and maintenance. Persist only if valid.
+6. Calculate amount = hourly price × minutes / 60, rounded to two decimals. Generate the booking reference and commit.
+
+Example: 06:00–22:00 with 60-minute slots yields 16 candidate intervals. At ₹500/hour, 18:00–19:00 costs ₹500. An existing 18:00–19:00 booking conflicts with 18:30–19:30 but not 19:00–20:00. The overlap predicate is `aStart < bEnd && aEnd > bStart`. Maintenance creation uses the same resource lock. Booking status changes use a separate booking-row lock. These mechanisms are designed to serialize conflicting writes; actual MySQL concurrency must be tested.
+
+### Lifecycle and cross-service consistency
+
+CONFIRMED may transition to CANCELLED before start (customer cutoff two hours, equality permitted), or COMPLETED/NO_SHOW after the end by the owning manager. Terminal states cannot be changed. Venue configuration checks call Booking Service for confirmed bookings whose end is after now. Resource sport/type/capacity/duration changes and deactivation, venue location/sport/hours changes and rejection/suspension are blocked when relevant active bookings exist. Price and descriptive edits remain allowed. A failed booking verification rejects the protected change with 503. This is a precheck, not a distributed transaction: simultaneous new booking and venue modification can still race.
+
+### Image persistence and preview
+
+Manager creates a venue, then uploads multipart field `file` (JPEG/PNG/WebP, maximum 5 MB). The service validates size and file signatures, locks the venue, saves or replaces its single image row, and sets `/api/venues/{id}/image`. Public preview requires APPROVED; manager preview requires ownership; admin preview accepts all venue statuses. Protected previews use Axios Blob responses and temporary object URLs, which are revoked when no longer needed. Delete removes the image row and clears the generated URL when applicable. External URLs are also supported; switching to an external URL relies on the frontend's follow-up deletion, so a failed deletion can leave an unused BLOB. Signature checks are not full image decoding.
+
+**Known archive discrepancy:** `adminApi.js` in the ZIP lacks `getAdminVenueImage`. The subsequent correction adds a GET to `/api/admin/venues/${venueId}/image` with `responseType: 'blob'`, an image Accept header and forwarded request configuration. Verify that this correction is present locally.
+
+### Frontend implementation
+
+React Router separates public, authenticated and role-restricted routes. AuthContext manages persisted session data and restoration; Axios attaches JWT, handles errors and supports cancellation. The venue, booking, auth and admin API modules encapsulate endpoint calls. Shared VenueImage handles protected previews and fallback rendering. dateTime utilities interpret naive booking timestamps in Asia/Kolkata; imageUtils validates file size/type and resolves generated image paths. Booking review submits resource ID and start/end, while the backend determines the fee. UI loading, error and empty states support the role dashboards. A timeout is ambiguous: check existing bookings before resubmitting.
+
+## JUnit and Mockito — detailed test inventory
+
+**Source audit: 8 Java test files, 31 declared `@Test` methods: 27 Mockito unit tests and 4 Spring Boot context smoke tests.** No Surefire reports were present in the archive. These are implemented test counts, not passed test counts.
+
+| Module | Test file | Tests | Type |
+|---|---|---:|---|
+| Gateway | ApiGatewayApplicationTests.java | 1 | Context |
+| Auth | AuthServiceApplicationTests.java | 1 | Context |
+| Auth | AuthServiceTest.java | 5 | Mockito |
+| Venue | VenueServiceApplicationTests.java | 1 | Context |
+| Venue | VenueAndResourceServiceTest.java | 5 | Mockito |
+| Booking | BookingServiceApplicationTests.java | 1 | Context |
+| Booking | AvailabilityAndBookingServiceTest.java | 15 | Mockito |
+| Booking | ResourceLockServiceTest.java | 2 | Mockito |
+| Total | 8 files | 31 | 27 unit + 4 context |
+
+### How the test framework works
+
+JUnit Jupiter discovers `@Test` methods and runs `@BeforeEach` before each test. `@ExtendWith(MockitoExtension.class)` initializes mocks. `@Mock` substitutes repositories, Feign clients or security collaborators; `@InjectMocks` constructs the service under test where used. `when(...).thenReturn(...)` supplies controlled responses, `thenAnswer` simulates persistence, `assertEquals` and `assertTrue` check results, `assertThrows` checks failure paths, `verify` and `never` check interactions, and `inOrder` checks call order. The booking tests manually construct services with a fixed Clock (2026-12-02 10:00 IST) and set the two-hour cutoff via ReflectionTestUtils. Mock tests do not connect to MySQL or other running services. Context tests use `@SpringBootTest` to attempt application startup and require appropriate environment configuration.
+
+### ApiGatewayApplicationTests.java — 1 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `contextLoads` | Spring application context can initialize; no explicit business assertions. |
+
+### AuthServiceApplicationTests.java — 1 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `contextLoads` | Spring application context can initialize; no explicit business assertions. |
+
+### AuthServiceTest.java — 5 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `register_ValidCustomer_ReturnsTokenAndUser` | Valid customer registration returns mocked JWT and customer DTO; verifies save. |
+| `register_DuplicateEmail_ThrowsConflict` | Duplicate email throws 409; verifies no save. |
+| `register_AdminRole_ThrowsBadRequest` | ADMIN self-registration throws 400. |
+| `login_ValidCredentials_ReturnsToken` | Valid credentials return mocked admin JWT and role. |
+| `login_WrongPassword_ThrowsUnauthorized` | Wrong password throws 401. |
+
+### AvailabilityAndBookingServiceTest.java — 15 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `overlapCheck_OverlappingAndBackToBack_BehavesCorrectly` | Overlapping intervals conflict; adjacent intervals do not. |
+| `createBooking_ValidSlot_ReturnsConfirmedBooking` | Valid slot creates confirmed booking. |
+| `createBooking_SlotAlreadyBooked_ThrowsConflict` | Existing booking conflict throws 409. |
+| `cancelBooking_WithinTwoHourCutoff_ThrowsBadRequest` | Customer cancellation within two hours throws 400. |
+| `availability_LateClosingTime_GeneratesCorrectSlots` | Late closing time produces correct slots. |
+| `createBooking_InvalidSlotAlignment_ThrowsBadRequest` | Misaligned slot rejected with 400. |
+| `createBooking_InvalidSeconds_ThrowsBadRequest` | Nonzero seconds rejected with 400. |
+| `createBooking_AcquiresLockBeforeConflictChecks` | Resource lock acquired before conflict checks. |
+| `cancelBooking_ExactlyTwoHoursBeforeStart_Succeeds` | Exactly two hours before start cancellation succeeds. |
+| `updateBookingStatus_FutureBookingCannotBeCompleted` | Future booking cannot be completed. |
+| `updateBookingStatus_CancelledBookingCannotBeModified` | Cancelled booking cannot be modified. |
+| `updateBookingStatus_OngoingBookingCannotBeMarkedNoShow` | Ongoing booking cannot be marked no-show. |
+| `cancelBooking_ManagerCannotCancelStartedBooking` | Manager cannot cancel started booking. |
+| `updateBookingStatus_EndedBookingCanBeCompleted` | Ended booking can be completed. |
+| `updateBookingStatus_EndedBookingCanBeMarkedNoShow` | Ended booking can be marked no-show. |
+
+### BookingServiceApplicationTests.java — 1 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `contextLoads` | Spring application context can initialize; no explicit business assertions. |
+
+### ResourceLockServiceTest.java — 2 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `acquireResourceLock_InitializesAndLocksResource` | Verifies initializeLock precedes findByIdForUpdate using inOrder. |
+| `acquireResourceLock_MissingLock_ThrowsException` | Missing lock after initialization throws IllegalStateException. |
+
+### VenueAndResourceServiceTest.java — 5 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `createVenue_ValidRequest_SavesAsPendingWith7DayHours` | Valid venue starts PENDING with seven operating-hour records. |
+| `updateVenue_DifferentManager_ThrowsForbidden` | Different manager update must throw 403. |
+| `getPublicVenue_PendingStatus_ThrowsNotFound` | Pending venue public lookup returns 404. |
+| `approveVenue_ValidId_ChangesStatusToApproved` | Approval changes status to APPROVED. |
+| `addResource_OwnerManager_CreatesActiveResource` | Owner creates active resource with expected ID and name. |
+
+### VenueServiceApplicationTests.java — 1 test(s)
+
+| Test method | What it verifies |
+|---|---|
+| `contextLoads` | Spring application context can initialize; no explicit business assertions. |
+
+### Test suite blocker found during source inspection
+
+`VenueAndResourceServiceTest` constructs ResourceService with four arguments, but the current service has five required dependencies. Add a `@Mock BookingValidationService bookingValidationService` and pass it as the fifth constructor argument. Also mock `VenueImageRepository` for the injected VenueService. The ownership-update and approval tests must stub `venueRepository.findByIdForUpdate(10L)` rather than `findById(10L)`, because the updated service uses a pessimistic venue lookup. Keep other stubs unchanged where the actual method still uses findById. These are test maintenance fixes, not new application features. Until corrected, Maven test compilation is expected to fail for Venue Service.
+
+### Running and interpreting tests
+
+From each backend module run `./mvnw test` (Windows: `.\mvnw.cmd test`). To run only the booking unit suites use `.\mvnw.cmd "-Dtest=AvailabilityAndBookingServiceTest,ResourceLockServiceTest" test`. For Auth use `-Dtest=AuthServiceTest`; for Venue use `-Dtest=VenueAndResourceServiceTest` after correcting the test. Context tests need configured databases and secrets. Inspect `target/surefire-reports` for actual counts of tests, failures, errors and skipped cases. A successful unit suite does not prove SQL locking, real JWT signatures, HTTP routing or browser behavior. No coverage percentage is available.
+
+### Remaining verification matrix (manual/integration; not counted as existing tests)
+
+| Scenario | Expected result |
+|---|---|
+| Two simultaneous overlapping bookings for same resource | One success, one 409 |
+| Adjacent slots or different resources | Both succeed if otherwise valid |
+| Booking versus maintenance race | Only one overlapping write succeeds |
+| Internal endpoint missing/wrong key | Rejected; correct key accepted |
+| Manager accessing another manager's venue | Forbidden |
+| Pending venue image public/manager/admin | Public 404; owner and admin 200 |
+| Invalid image type or oversized file | 400/415 or 413 as applicable |
+| Replace image, restart service, delete | One image row; persists across restart; delete removes it |
+| Protected resource or schedule change with confirmed booking | 409 |
+| Booking service unavailable during protected edit | 503 |
+| Browser customer, manager, admin journeys | Correct routing, data, error handling and images |
+| Frontend npm run build | Successful production bundle |
+
+## Final scope and limitations
+
+The project is a local-development sports reservation system, not a certified production deployment. No payment gateway, distributed transaction coordinator, or automated browser suite is claimed. The test inventory does not include dedicated image upload, internal filter, cross-service validation or frontend test classes. Keep secrets out of source and IDE workspace files, avoid committing node_modules and target directories, and verify the latest local build before publishing. The documentation changes do not modify application code.
